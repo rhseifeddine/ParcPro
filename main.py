@@ -5790,10 +5790,8 @@ class ParcProMobileApp(MDApp):
 
         self.btn_scan_sound = self._ui_icon_pill('volume-high', (1, 1, 1, 0.22), (1, 1, 1, 1), on_release=self._toggle_scanner_sound, size_dp=34, radius=10, icon_size='18sp')
         self._sync_scanner_sound_ui()
-        self.btn_scan_about = self._ui_icon_pill('information-outline', (1, 1, 1, 0.18), (1, 1, 1, 1), on_release=self.open_about_dialog, size_dp=34, radius=10, icon_size='18sp')
         self.btn_scan_close = self._ui_icon_pill('logout', (0.86, 0.16, 0.18, 1), (1, 1, 1, 1), on_release=self._on_scanner_exit_tap, size_dp=34, radius=10, icon_size='18sp')
         row_top.add_widget(self.btn_scan_sound)
-        row_top.add_widget(self.btn_scan_about)
         row_top.add_widget(self.btn_scan_close)
         top_bar.add_widget(row_top)
 
@@ -6357,7 +6355,7 @@ class ParcProMobileApp(MDApp):
         )
 
     def _has_open_modal_dialog(self) -> bool:
-        for d_attr in ('_active_confirm_dialog', '_active_info_dialog', 'about_dialog', '_logout_dialog', '_exit_dialog'):
+        for d_attr in ('_active_confirm_dialog', '_active_info_dialog', '_logout_dialog', '_exit_dialog'):
             d = getattr(self, d_attr, None)
             if d and d.parent:
                 return True
@@ -6848,7 +6846,6 @@ class ParcProMobileApp(MDApp):
 
             d_attrs = (
                 'filter_dialog',
-                'about_dialog',
                 'card_detail_dialog',
                 'cards_dialog',
                 'tx_dialog',
