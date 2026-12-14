@@ -159,6 +159,7 @@ def ar_visual(text, shaper=None) -> str:
 APP_NAME = 'ParcPro Mobile'
 SERVER_APP_NAME = 'ParcPro'
 APP_VERSION = '8.1.0'
+DEVELOPER_NAME = 'R.SEIFEDDINE'
 COPYRIGHT_YEAR = '2027'
 API_PORT = 5000
 CURRENCY_SYM = 'DA'
@@ -685,7 +686,7 @@ KV_BUILDER = '''
 
     MDCard:
         size_hint: None, None
-        size: dp(114), dp(34)
+        size: dp(116), dp(34)
         radius: [10]
         elevation: 0
         md_bg_color: root.icon_bg
@@ -769,7 +770,7 @@ KV_BUILDER = '''
             valign: "middle"
             text_size: self.size
             max_lines: 1
-            size_hint_x: 0.56
+            size_hint_x: 0.54
 
         MDLabel:
             text: root.text_amount
@@ -782,7 +783,7 @@ KV_BUILDER = '''
             valign: "middle"
             text_size: self.size
             max_lines: 1
-            size_hint_x: 0.44
+            size_hint_x: 0.46
 
     MDLabel:
         text: root.text_card
@@ -816,7 +817,7 @@ KV_BUILDER = '''
             max_lines: 1
             shorten: True
             shorten_from: "right"
-            size_hint_x: 0.58
+            size_hint_x: 0.54
 
         MDLabel:
             text: root.text_balance
@@ -830,7 +831,7 @@ KV_BUILDER = '''
             valign: "middle"
             text_size: self.size
             max_lines: 1
-            size_hint_x: 0.42
+            size_hint_x: 0.46
 
 <TxRecycleView>:
     viewclass: 'TxRecycleItem'
@@ -3205,7 +3206,7 @@ class ParcProMobileApp(MDApp):
             line_width=1.2,
         )
 
-        icon_badge = self._ui_icon_pill('credit-card-scan', (0.90, 0.95, 1, 1), primary_blue, size_dp=68, radius=34, icon_size='36sp', border_color=(0.72, 0.84, 0.98, 1))
+        icon_badge = self._ui_icon_pill('qrcode-scan', (0.90, 0.95, 1, 1), primary_blue, size_dp=68, radius=34, icon_size='36sp', border_color=(0.72, 0.84, 0.98, 1))
         icon_badge.pos_hint = {'center_x': 0.5}
         card_login.add_widget(icon_badge)
 
@@ -3361,6 +3362,7 @@ class ParcProMobileApp(MDApp):
             self._ui_info_dialog('Connexion refusée', msg, icon='account-alert-outline')
 
     def _reset_scanner_session(self):
+        self._is_processing_scan = False
         self.session_scans = []
         self.session_deducted_total = Decimal('0')
         if hasattr(self, 'lbl_scan_count') and self.lbl_scan_count:
@@ -3417,7 +3419,8 @@ class ParcProMobileApp(MDApp):
         content.add_widget(MDLabel(text=f'Version {APP_VERSION}', halign='center', font_style='Caption', bold=True, theme_text_color='Secondary', size_hint_y=None, height=dp(18)))
 
         info_card = MDCard(orientation='vertical', size_hint=(1, None), adaptive_height=True, radius=[14], elevation=0, md_bg_color=(0.96, 0.98, 1, 1), line_color=(0.82, 0.89, 0.97, 1), line_width=1, padding=[dp(14), dp(12)], spacing=dp(6))
-        info_card.add_widget(self._ui_wrap_label("Application de contrôle des cartes et statistiques.", font_style='Body2', halign='center', bold=True, theme_color='Primary', min_h=22))
+        info_card.add_widget(self._ui_wrap_label("Application de contrôle des cartes QR et statistiques.", font_style='Body2', halign='center', bold=True, theme_color='Primary', min_h=22))
+        info_card.add_widget(self._ui_wrap_label(f'Développé par : {DEVELOPER_NAME}', font_style='Caption', halign='center', bold=True, theme_color='Custom', text_color=(0.05, 0.32, 0.76, 1), min_h=18))
         info_card.add_widget(self._ui_wrap_label(f'Devise : {CURRENCY_SYM}', font_style='Caption', halign='center', theme_color='Secondary', min_h=18))
         info_card.add_widget(self._ui_wrap_label(f'© {COPYRIGHT_YEAR} {SERVER_APP_NAME} — Tous droits réservés.', font_style='Caption', halign='center', bold=True, text_color=(0.05, 0.32, 0.76, 1), theme_color='Custom', min_h=18))
         content.add_widget(info_card)
@@ -3666,14 +3669,14 @@ class ParcProMobileApp(MDApp):
             _add_card_header(ded_card, 'qrcode-scan', 'DÉDUCTION SUR MANÈGES')
             _add_action_row(
                 ded_card,
-                'Tarif - Scan',
+                'Tarif - Scan QR',
                 f'-{FinancialEngine.format_da(self.deduct_amount)} • {self.attraction_name}',
                 'ferris-wheel',
                 (0.04, 0.58, 0.22, 1),
                 (0.93, 0.99, 0.95, 1),
                 lambda x: [self.dialog.dismiss(), self.open_deduction_settings_dialog(reopen_ip_settings=True)],
             )
-            _add_checkbox_row(ded_card, 'Déduction automatique dès le scan', self.auto_deduct_on_scan, lambda inst, val: self._toggle_deduct_flag('auto_deduct', val))
+            _add_checkbox_row(ded_card, 'Déduction automatique dès le scan QR', self.auto_deduct_on_scan, lambda inst, val: self._toggle_deduct_flag('auto_deduct', val))
             content.add_widget(ded_card)
 
         disp_card = _make_section_card()
@@ -3692,7 +3695,27 @@ class ParcProMobileApp(MDApp):
 
         about_card = _make_section_card()
         _add_card_header(about_card, 'information-outline', 'À PROPOS')
-        _add_action_row(about_card, f'{APP_NAME}', f'Version {APP_VERSION}', 'ferris-wheel', (0.05, 0.32, 0.76, 1), (0.94, 0.97, 1, 1), lambda x: [self.dialog.dismiss(), self.open_about_dialog()])
+        about_info = MDCard(
+            orientation='vertical',
+            padding=[dp(12), dp(10)],
+            size_hint_y=None,
+            adaptive_height=True,
+            radius=[11],
+            elevation=0,
+            md_bg_color=(0.94, 0.97, 1, 1),
+            line_color=(0.82, 0.89, 0.97, 1),
+            line_width=1,
+        )
+        about_top = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint_y=None, height=dp(58))
+        about_top.add_widget(self._ui_icon_pill('ferris-wheel', (0.05, 0.32, 0.76, 0.12), (0.05, 0.32, 0.76, 1), size_dp=38, icon_size='21sp'))
+        about_txt_box = MDBoxLayout(orientation='vertical', size_hint_x=1, size_hint_y=None, adaptive_height=True, spacing=dp(2), pos_hint={'center_y': 0.5})
+        about_txt_box.add_widget(self._ui_wrap_label(f'{APP_NAME} — Version {APP_VERSION}', font_style='Subtitle2', bold=True, theme_color='Primary', min_h=20))
+        about_txt_box.add_widget(self._ui_wrap_label(f'Développé par : {DEVELOPER_NAME}', font_style='Caption', bold=True, theme_color='Custom', text_color=(0.05, 0.32, 0.76, 1), min_h=18))
+        about_txt_box.add_widget(self._ui_wrap_label(f'© {COPYRIGHT_YEAR} {SERVER_APP_NAME} — Tous droits réservés.', font_style='Caption', theme_color='Secondary', min_h=16))
+        about_txt_box.bind(height=lambda inst, val: setattr(about_top, 'height', max(dp(44), val)))
+        about_top.add_widget(about_txt_box)
+        about_info.add_widget(about_top)
+        about_card.add_widget(about_info)
         content.add_widget(about_card)
 
         scroll_view.add_widget(content)
@@ -5004,45 +5027,43 @@ class ParcProMobileApp(MDApp):
                 card.add_widget(MDLabel(text='Aucune donnée sur cette période.', font_style='Caption', theme_text_color='Hint', halign='center', size_hint_y=None, height=dp(28)))
             else:
                 for it in rows_list[:15]:
-                    r = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(34), padding=[0, dp(2)], spacing=dp(8))
+                    r = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(36), padding=[0, dp(3)], spacing=dp(8))
                     ops_n = int(it.get('ops_count', 0) or 0)
                     op_word = 'opération' if ops_n <= 1 else 'opérations'
                     if mode_type == 'attr':
-                        left_t = self.fix_text(f"{it.get('attraction_name', 'Manège')} • {ops_n} {op_word}")
+                        left_t = f"{it.get('attraction_name', 'Manège')} • {ops_n} {op_word}"
                         right_t = FinancialEngine.format_da(it.get('amount_total', 0))
                     elif mode_type == 'op':
-                        left_t = self.fix_text(f"{it.get('operator_name', '-')} • {ops_n} {op_word}")
+                        left_t = f"{it.get('operator_name', '-')} • {ops_n} {op_word}"
                         right_t = FinancialEngine.format_da(it.get('amount_total', 0))
                     else:
                         left_t = f"{it.get('date', '')} • {ops_n} {op_word}"
                         right_t = f"+{FinancialEngine.format_amount(it.get('recharged', 0))} / -{FinancialEngine.format_amount(it.get('deducted', 0))} {CURRENCY_SYM}"
 
-                    l_lbl = MDLabel(
-                        text=left_t,
-                        font_name='ArabicFont',
-                        font_size='12sp',
+                    l_lbl = self._ui_wrap_label(
+                        left_t,
+                        font_style='Caption',
                         bold=True,
-                        theme_text_color='Primary',
-                        halign='left',
-                        valign='middle',
-                        size_hint_x=0.58,
-                        max_lines=2,
-                        shorten=True,
-                        shorten_from='right',
+                        theme_color='Primary',
+                        min_h=24,
+                        font_size='12sp',
+                        size_hint_x=0.56,
                     )
-                    l_lbl.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
+                    l_lbl.pos_hint = {'center_y': 0.5}
+                    l_lbl.bind(height=lambda inst, h, row_ref=r: setattr(row_ref, 'height', max(dp(36), h + dp(8))))
 
                     r_lbl = MDLabel(
                         text=right_t,
                         font_name='ArabicFont',
-                        font_size='12.5sp',
+                        font_size='12sp',
                         bold=True,
                         theme_text_color='Custom',
                         text_color=color,
                         halign='right',
                         valign='middle',
-                        size_hint_x=0.42,
+                        size_hint_x=0.44,
                         max_lines=1,
+                        pos_hint={'center_y': 0.5},
                     )
                     r_lbl.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
 
@@ -5628,63 +5649,6 @@ class ParcProMobileApp(MDApp):
         self._fit_dialog(dlg, top_pad=12, side_pad=14, bottom_pad=12, spacer_top=0)
         dlg.open()
 
-    def open_admin_recharge_dialog(self, card: dict):
-        if self.is_seller_mode:
-            return
-        code = str(card.get('card_code', ''))
-        content = MDBoxLayout(orientation='vertical', size_hint_y=None, adaptive_height=True, spacing=dp(10), padding=[0, dp(2), 0, 0])
-        cfg_card = self._ui_section_card((0.93, 0.99, 0.95, 1), (0.04, 0.58, 0.22, 0.35), 'cash-plus', f'Recharger Carte : {code}', icon_color=(0.04, 0.58, 0.22, 1))
-        amt_tf = MDTextField(text='500', hint_text=f'Montant à ajouter ({CURRENCY_SYM}) *', input_filter='int', icon_right='plus-circle-outline')
-        cfg_card.add_widget(amt_tf)
-        chips = MDBoxLayout(orientation='horizontal', spacing=dp(6), size_hint=(1, None), height=dp(36))
-        for val in (100, 200, 500, 1000, 2000):
-            chips.add_widget(self._ui_card_btn(str(val), (0.88, 0.97, 0.91, 1), text_color=(0.04, 0.52, 0.20, 1), height=36, radius=9, font_size='12sp', on_release=lambda x, v=val: setattr(amt_tf, 'text', str(v))))
-        cfg_card.add_widget(chips)
-        content.add_widget(cfg_card)
-
-        dlg_ref = {'dlg': None}
-
-        def _submit(*_):
-            raw = amt_tf.text.strip()
-            if not raw or not raw.isdigit() or int(raw) <= 0:
-                amt_tf.error = True
-                self.notify('Veuillez saisir un montant valide (> 0).', 'error')
-                return
-            if dlg_ref['dlg']:
-                dlg_ref['dlg'].dismiss()
-            self.notify('Recharge en cours...', 'info')
-            payload = {'card_code': code, 'amount': int(raw), 'user_name': self.current_user_name, 'note': 'Recharge Mobile Admin'}
-
-            def _ok(res):
-                if isinstance(res, dict) and res.get('status') == 'success':
-                    nb = FinancialEngine.to_decimal(res.get('balance_after', 0))
-                    self.notify(f'Recharge validée : Nouveau solde {FinancialEngine.format_da(nb)}', 'success')
-                    for c_it in self._cards_cache:
-                        if str(c_it.get('card_code', '')) == code:
-                            c_it['balance'] = float(nb)
-                            break
-                    if getattr(self, 'cards_dialog', None) and self.cards_dialog.parent and callable(getattr(self.cards_dialog, '_refresh_fn', None)):
-                        self.cards_dialog._refresh_fn()
-                    self._last_rendered_stats = None
-                    self.fetch_admin_stats()
-                    self._last_cards_prefetch_ts = 0.0
-                    self._prefetch_cards_silent()
-                else:
-                    self.notify(res.get('message', 'Échec de la recharge.'), 'error')
-
-            self._api_request_async('POST', '/api/card/recharge', payload=payload, on_success=_ok, on_error=lambda sc, em, d: self.notify(em, 'error'))
-
-        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(46))
-        btns.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.40, height=46, on_release=lambda *a: dlg_ref['dlg'].dismiss() if dlg_ref['dlg'] else None))
-        btns.add_widget(self._ui_card_btn('VALIDER', (0.04, 0.62, 0.25, 1), icon='check-circle-outline', size_hint_x=0.60, height=46, elevation=1, on_release=_submit))
-        content.add_widget(btns)
-
-        dlg = MDDialog(title='', type='custom', content_cls=content, size_hint=(0.92, None), radius=[18, 18, 18, 18], buttons=[])
-        dlg_ref['dlg'] = dlg
-        self._active_info_dialog = dlg
-        self._fit_dialog(dlg, top_pad=12, side_pad=14, bottom_pad=12, spacer_top=0)
-        dlg.open()
-
     def _tx_to_rv_rows(self, tx_list: list) -> list:
         rows = []
         for tx in tx_list:
@@ -5849,7 +5813,7 @@ class ParcProMobileApp(MDApp):
         self.lbl_deduct_amt = MDLabel(
             text=f'DÉDUCTION : -{FinancialEngine.format_da(self.deduct_amount)}',
             font_name='ArabicFont',
-            font_size='21sp',
+            font_size='20sp',
             bold=True,
             theme_text_color='Custom',
             text_color=(0.05, 0.32, 0.76, 1),
@@ -5857,6 +5821,7 @@ class ParcProMobileApp(MDApp):
             valign='middle',
             max_lines=1,
         )
+        self.lbl_deduct_amt.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
         deduct_banner.add_widget(self.lbl_deduct_amt)
         top_bar.add_widget(deduct_banner)
         root.add_widget(top_bar)
@@ -5930,19 +5895,21 @@ class ParcProMobileApp(MDApp):
             spacing=dp(8),
         )
 
-        kpi_strip = MDBoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(38), spacing=dp(8))
-        c1 = MDCard(size_hint=(0.5, 1), radius=[10], elevation=0, md_bg_color=(0.95, 0.97, 1.0, 1), line_color=(0.82, 0.88, 0.96, 1), line_width=1, padding=[dp(10), 0])
-        self.lbl_scan_count = MDLabel(text='Passages : 0', font_name='ArabicFont', font_size='12.5sp', bold=True, theme_text_color='Primary', halign='center', valign='middle')
+        kpi_strip = MDBoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(40), spacing=dp(8))
+        c1 = MDCard(size_hint=(0.44, 1), radius=[10], elevation=0, md_bg_color=(0.95, 0.97, 1.0, 1), line_color=(0.82, 0.88, 0.96, 1), line_width=1, padding=[dp(8), 0])
+        self.lbl_scan_count = MDLabel(text='Passages : 0', font_name='ArabicFont', font_size='12sp', bold=True, theme_text_color='Primary', halign='center', valign='middle', max_lines=1)
+        self.lbl_scan_count.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
         c1.add_widget(self.lbl_scan_count)
-        c2 = MDCard(size_hint=(0.5, 1), radius=[10], elevation=0, md_bg_color=(0.90, 0.98, 0.92, 1), line_color=(0.04, 0.58, 0.22, 0.30), line_width=1, padding=[dp(10), 0])
-        self.lbl_scan_total = MDLabel(text=f'Total déduit : 0 {CURRENCY_SYM}', font_name='ArabicFont', font_size='12.5sp', bold=True, theme_text_color='Custom', text_color=(0.04, 0.54, 0.20, 1), halign='center', valign='middle')
+        c2 = MDCard(size_hint=(0.56, 1), radius=[10], elevation=0, md_bg_color=(0.90, 0.98, 0.92, 1), line_color=(0.04, 0.58, 0.22, 0.30), line_width=1, padding=[dp(8), 0])
+        self.lbl_scan_total = MDLabel(text=f'Total déduit : 0 {CURRENCY_SYM}', font_name='ArabicFont', font_size='12sp', bold=True, theme_text_color='Custom', text_color=(0.04, 0.54, 0.20, 1), halign='center', valign='middle', max_lines=1)
+        self.lbl_scan_total.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
         c2.add_widget(self.lbl_scan_total)
         kpi_strip.add_widget(c1)
         kpi_strip.add_widget(c2)
         bottom_sheet.add_widget(kpi_strip)
 
         scr = MDScrollView(size_hint_y=1, bar_width=dp(4), scroll_type=['bars', 'content'])
-        self.scan_list_widget = MDList(spacing=dp(6))
+        self.scan_list_widget = MDList(spacing=dp(6), padding=[0, dp(2), 0, dp(2)])
         scr.add_widget(self.scan_list_widget)
         bottom_sheet.add_widget(scr)
 
@@ -6088,20 +6055,16 @@ class ParcProMobileApp(MDApp):
             self.btn_scan_torch._ico.icon = 'flashlight-off'
             self.btn_scan_torch.md_bg_color = (0.15, 0.15, 0.18, 0.78)
 
-    def _get_retail_zbar_symbols(self):
-        if hasattr(self, '_cached_zbar_symbols'):
-            return self._cached_zbar_symbols
+    def _get_qr_zbar_symbols(self):
+        if hasattr(self, '_cached_qr_symbols'):
+            return self._cached_qr_symbols
         try:
             from pyzbar.pyzbar import ZBarSymbol as _ZSym
-            syms = []
-            for name in ('EAN13', 'EAN8', 'UPCA', 'UPCE', 'CODE128', 'CODE39', 'CODE93', 'I25', 'CODABAR', 'QRCODE'):
-                sym = getattr(_ZSym, name, None)
-                if sym is not None:
-                    syms.append(sym)
-            self._cached_zbar_symbols = syms if syms else None
+            qr_sym = getattr(_ZSym, 'QRCODE', None)
+            self._cached_qr_symbols = [qr_sym] if qr_sym is not None else None
         except Exception:
-            self._cached_zbar_symbols = None
-        return self._cached_zbar_symbols
+            self._cached_qr_symbols = None
+        return self._cached_qr_symbols
 
     def _get_android_camera(self):
         if platform != 'android' or not getattr(self, 'camera_widget', None):
@@ -6350,12 +6313,13 @@ class ParcProMobileApp(MDApp):
             return
         x, y = cam_area.pos
         w, h = cam_area.size
-        box_w = max(dp(40), w * 0.84)
-        box_h = min(max(dp(40), h * 0.58), dp(260))
+        box_sz = min(max(dp(40), w * 0.72), max(dp(40), h * 0.78), dp(240))
+        box_w = box_sz
+        box_h = box_sz
         box_x = x + (w - box_w) / 2.0
         box_y = y + (h - box_h) / 2.0
         self._scan_box_rect = (box_x, box_y, box_w, box_h)
-        self._scan_box_line.rounded_rectangle = (box_x, box_y, box_w, box_h, dp(10))
+        self._scan_box_line.rounded_rectangle = (box_x, box_y, box_w, box_h, dp(12))
         if getattr(self, '_laser_rect', None):
             ly = box_y + dp(8) + max(0.0, (box_h - dp(16))) * getattr(self, '_laser_phase', 0.5)
             self._laser_rect.pos = (box_x + dp(8), ly)
@@ -6430,13 +6394,15 @@ class ParcProMobileApp(MDApp):
     def _detect_frame_target(self, img: Image.Image) -> tuple:
         vw, vh = img.size
         self._frame_scan_tick = getattr(self, '_frame_scan_tick', 0) + 1
-        if vw < 400 or vh < 300 or (self._frame_scan_tick % 4 == 0):
+        if vw < 320 or vh < 240 or (self._frame_scan_tick % 3 == 0):
             return img, False
-        sx = int(vw * 0.02)
-        sy = int(vh * 0.16)
-        ex = max(sx + 160, int(vw * 0.98))
-        ey = max(sy + 120, int(vh * 0.84))
-        return img.crop((sx, sy, min(vw, ex), min(vh, ey))), True
+        roi_w = max(160, int(vw * 0.86))
+        roi_h = max(160, int(vh * 0.68))
+        sx = max(0, (vw - roi_w) // 2)
+        sy = max(0, (vh - roi_h) // 2)
+        ex = min(vw, sx + roi_w)
+        ey = min(vh, sy + roi_h)
+        return img.crop((sx, sy, ex, ey)), True
 
     def _pick_best_detected_code(self, bcs, is_roi: bool, surf_w: int, surf_h: int):
         if not bcs:
@@ -6451,14 +6417,12 @@ class ParcProMobileApp(MDApp):
             if not raw_data:
                 continue
             fmt_str = str(getattr(b, 'type', '') or '').lower()
-            is_qr = 'qr' in fmt_str
+            if 'qr' not in fmt_str:
+                continue
             rect = getattr(b, 'rect', None)
             if rect and rect.width > 0 and rect.height > 0:
-                if rect.width < 20 or rect.height < 10:
+                if rect.width < 18 or rect.height < 18:
                     continue
-                if is_roi and not is_qr and surf_w > 0 and surf_h > 0:
-                    if rect.left < 4 or rect.top < 4 or (rect.left + rect.width) > (surf_w - 4) or (rect.top + rect.height) > (surf_h - 4):
-                        continue
                 bx = rect.left + rect.width / 2.0
                 by = rect.top + rect.height / 2.0
                 dist = math.hypot(bx - center_x, by - center_y)
@@ -6483,15 +6447,10 @@ class ParcProMobileApp(MDApp):
             if platform == 'android':
                 img = img.transpose(Image.ROTATE_270)
             target_img, is_roi = self._detect_frame_target(img)
-            symbols = self._get_retail_zbar_symbols()
-            bcs = zbar_decode(target_img, symbols=symbols) if symbols else zbar_decode(target_img)
+            qr_syms = self._get_qr_zbar_symbols()
+            bcs = zbar_decode(target_img, symbols=qr_syms) if qr_syms else zbar_decode(target_img)
             picked = self._pick_best_detected_code(bcs, is_roi, target_img.size[0], target_img.size[1])
             if not picked and session_id == self._scanner_session_id:
-                try:
-                    from pyzbar.pyzbar import ZBarSymbol as _ZSym
-                    qr_syms = [_ZSym.QRCODE] if hasattr(_ZSym, 'QRCODE') else symbols
-                except Exception:
-                    qr_syms = symbols
                 flipped_img = target_img.transpose(Image.FLIP_LEFT_RIGHT)
                 qr_candidates = [flipped_img]
                 try:
@@ -6521,32 +6480,13 @@ class ParcProMobileApp(MDApp):
         finally:
             self.is_detecting_frame = False
 
-    def _evaluate_retail_code(self, code: str, format_str: str) -> dict:
+    def _evaluate_qr_code(self, code: str, format_str: str) -> dict:
         if not code:
-            return {'valid': False, 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': False}
+            return {'valid': False, 'is_qr': False}
         fmt = str(format_str or '').lower()
-        if 'qr' in fmt:
-            return {'valid': 1 <= len(code) <= 1024, 'checksum_ok': True, 'is_qr': True, 'is_weak_1d': False}
-        if len(code) < 2 or len(code) > 64:
-            return {'valid': False, 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': False}
-        if fmt in ('upce', 'upc_e', 'upc-e'):
-            return {'valid': code.isdigit() and len(code) in (6, 8), 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': False}
-
-        is_weak_1d = any(k in fmt for k in ('i25', 'itf', 'codabar', 'code39', 'code_39'))
-        if code.isdigit() and len(code) in (8, 12, 13, 14):
-            digits = [int(ch) for ch in code]
-            check = digits[-1]
-            total = 0
-            pos_from_right = 1
-            for i in range(len(digits) - 2, -1, -1):
-                total += digits[i] * (3 if pos_from_right % 2 == 1 else 1)
-                pos_from_right += 1
-            expected = (10 - (total % 10)) % 10
-            matched = check == expected
-            if 'ean' in fmt or 'upc' in fmt:
-                return {'valid': matched, 'checksum_ok': matched, 'is_qr': False, 'is_weak_1d': False}
-            return {'valid': True, 'checksum_ok': matched and len(code) in (8, 12, 13), 'is_qr': False, 'is_weak_1d': is_weak_1d}
-        return {'valid': True, 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': is_weak_1d}
+        if 'qr' not in fmt:
+            return {'valid': False, 'is_qr': False}
+        return {'valid': 1 <= len(code) <= 1024, 'is_qr': True}
 
     def _on_barcode_detected(self, raw_code: str, format_str: str, session_id: int):
         if session_id != getattr(self, '_scanner_session_id', 0) or not self._scanner_active:
@@ -6558,7 +6498,7 @@ class ParcProMobileApp(MDApp):
         if not clean_code:
             return
 
-        check = self._evaluate_retail_code(clean_code, format_str)
+        check = self._evaluate_qr_code(clean_code, format_str)
         if not check['valid']:
             return
 
@@ -6570,12 +6510,7 @@ class ParcProMobileApp(MDApp):
             self.consecutive_frames = 1
         self._consensus_ts = now
 
-        required_hits = 3
-        if check['is_qr']:
-            required_hits = 2
-        elif check['is_weak_1d'] or (not check['checksum_ok'] and len(clean_code) <= 5):
-            required_hits = 4
-        if self.consecutive_frames < required_hits:
+        if self.consecutive_frames < 2:
             return
 
         cooldown = 1.5
@@ -6598,16 +6533,6 @@ class ParcProMobileApp(MDApp):
         self.consecutive_frames = 0
 
         self._process_card_scan(clean_code)
-
-    def _handle_manual_scan_submit(self):
-        if not getattr(self, 'scan_manual_field', None):
-            return
-        code = re.sub(r'[\r\n\t\x00-\x1f\x7f]', '', str(self.scan_manual_field.text or '')).strip()
-        if not code:
-            return
-        self.scan_manual_field.text = ''
-        self.scan_manual_field.focus = False
-        self._process_card_scan(code)
 
     def _process_card_scan(self, card_code: str):
         if self._is_processing_scan or not self.is_seller_mode:
@@ -6722,8 +6647,8 @@ class ParcProMobileApp(MDApp):
         card = MDCard(
             orientation='horizontal',
             size_hint_y=None,
-            height=dp(58),
-            padding=[dp(10), dp(6)],
+            height=dp(64),
+            padding=[dp(10), dp(8)],
             spacing=dp(8),
             radius=[12],
             elevation=0,
@@ -6731,18 +6656,69 @@ class ParcProMobileApp(MDApp):
             line_color=(0.74, 0.91, 0.79, 1) if is_ok else (0.95, 0.78, 0.78, 1),
             line_width=1,
         )
-        card.add_widget(MDIcon(icon='check-circle' if is_ok else 'close-circle', theme_text_color='Custom', text_color=(0.04, 0.62, 0.25, 1) if is_ok else (0.82, 0.14, 0.14, 1), font_size='21sp', size_hint=(None, None), size=(dp(22), dp(22)), pos_hint={'center_y': 0.5}))
-        box = MDBoxLayout(orientation='vertical', size_hint_x=1, pos_hint={'center_y': 0.5}, spacing=dp(2))
-        top_l = MDLabel(text=self.fix_text(f"Carte {it['code']}  •  {it['time']}"), font_name='ArabicFont', font_size='12.5sp', bold=True, theme_text_color='Primary', max_lines=1, shorten=True, valign='middle')
-        top_l.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
-        sub_l = MDLabel(text=self.fix_text(it['msg']), font_name='ArabicFont', font_size='11.5sp', theme_text_color='Secondary', max_lines=1, shorten=True, valign='middle')
-        sub_l.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
+        card.add_widget(
+            MDIcon(
+                icon='check-circle' if is_ok else 'close-circle',
+                theme_text_color='Custom',
+                text_color=(0.04, 0.62, 0.25, 1) if is_ok else (0.82, 0.14, 0.14, 1),
+                font_size='21sp',
+                size_hint=(None, None),
+                size=(dp(22), dp(22)),
+                pos_hint={'center_y': 0.5},
+            )
+        )
+
+        box = MDBoxLayout(
+            orientation='vertical',
+            size_hint_x=1,
+            size_hint_y=None,
+            adaptive_height=True,
+            pos_hint={'center_y': 0.5},
+            spacing=dp(3),
+        )
+        top_l = self._ui_wrap_label(
+            f"Carte {it['code']}  •  {it['time']}",
+            font_style='Caption',
+            bold=True,
+            theme_color='Primary',
+            min_h=18,
+            font_size='12.5sp',
+        )
+        sub_l = self._ui_wrap_label(
+            it['msg'],
+            font_style='Caption',
+            bold=False,
+            theme_color='Secondary',
+            min_h=17,
+            font_size='11.5sp',
+        )
         box.add_widget(top_l)
         box.add_widget(sub_l)
+        box.bind(height=lambda inst, h: setattr(card, 'height', max(dp(64), h + dp(16))))
         card.add_widget(box)
 
-        pill = MDCard(size_hint=(None, None), size=(dp(92), dp(28)), radius=[8], elevation=0, md_bg_color=(0.88, 0.97, 0.91, 1) if is_ok else (1, 0.91, 0.91, 1), pos_hint={'center_y': 0.5})
-        pill.add_widget(MDLabel(text=it['amount'], font_name='ArabicFont', font_size='11.5sp', bold=True, theme_text_color='Custom', text_color=(0.04, 0.55, 0.20, 1) if is_ok else (0.80, 0.14, 0.14, 1), halign='center', valign='middle', max_lines=1))
+        pill = MDCard(
+            size_hint=(None, None),
+            size=(dp(100), dp(30)),
+            radius=[8],
+            elevation=0,
+            md_bg_color=(0.88, 0.97, 0.91, 1) if is_ok else (1, 0.91, 0.91, 1),
+            padding=[dp(4), 0],
+            pos_hint={'center_y': 0.5},
+        )
+        pill_lbl = MDLabel(
+            text=it['amount'],
+            font_name='ArabicFont',
+            font_size='11.5sp',
+            bold=True,
+            theme_text_color='Custom',
+            text_color=(0.04, 0.55, 0.20, 1) if is_ok else (0.80, 0.14, 0.14, 1),
+            halign='center',
+            valign='middle',
+            max_lines=1,
+        )
+        pill_lbl.bind(size=lambda inst, sz: setattr(inst, 'text_size', (max(1, sz[0]), sz[1])))
+        pill.add_widget(pill_lbl)
         card.add_widget(pill)
 
         self.scan_list_widget.add_widget(card, index=len(self.scan_list_widget.children))
@@ -6759,7 +6735,7 @@ class ParcProMobileApp(MDApp):
                 pass
 
         content = MDBoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None, adaptive_height=True, padding=[0, dp(4), 0, 0])
-        card_cfg = self._ui_section_card((0.96, 0.98, 1, 1), (0.82, 0.89, 0.97, 1), 'ferris-wheel', 'Tarif - Scan')
+        card_cfg = self._ui_section_card((0.96, 0.98, 1, 1), (0.82, 0.89, 0.97, 1), 'ferris-wheel', 'Tarif - Scan QR')
         amt_tf = MDTextField(text=str(self.deduct_amount), hint_text=f'Montant à déduire par scan ({CURRENCY_SYM}) *', input_type='number', icon_right='minus-circle-outline')
 
         def _tariff_input_filter(substring, from_undo):
@@ -6793,7 +6769,7 @@ class ParcProMobileApp(MDApp):
 
         auto_row = MDBoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(42), spacing=dp(8), padding=[dp(4), 0])
         auto_chk = MDCheckbox(active=self.auto_deduct_on_scan, size_hint=(None, None), size=(dp(38), dp(38)), pos_hint={'center_y': 0.5})
-        auto_row.add_widget(MDLabel(text='Déduction automatique dès le scan', font_style='Body2', bold=True, valign='middle'))
+        auto_row.add_widget(MDLabel(text='Déduction automatique dès le scan QR', font_style='Body2', bold=True, valign='middle'))
         auto_row.add_widget(auto_chk)
         content.add_widget(auto_row)
 
