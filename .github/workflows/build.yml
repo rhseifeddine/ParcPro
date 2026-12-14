@@ -1,0 +1,152 @@
+name: Build Android APK (Release)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false
+          dotnet: false
+          haskell: false
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Cache Pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: Cache Buildozer Global Directory
+        uses: actions/cache@v4
+        with:
+          path: ~/.buildozer
+          key: ${{ runner.os }}-buildozer-global-${{ hashFiles('buildozer.spec') }}
+
+      - name: Cache Buildozer Local Directory
+        uses: actions/cache@v4
+        with:
+          path: .buildozer
+          key: ${{ runner.os }}-buildozer-local-${{ hashFiles('buildozer.spec') }}
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential ccache git libtool pkg-config autoconf automake patch \
+            libffi-dev libssl-dev libltdl-dev libncurses5-dev \
+            libncursesw5-dev python3-dev zip unzip zlib1g-dev gettext autopoint
+
+      - name: Install Buildozer
+        run: |
+          pip install --upgrade pip setuptools wheel buildozer cython
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Android Build-Tools 34.0.0
+        run: |
+          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
+          if [ ! -d "$SDK_DIR/build-tools/34.0.0" ]; then
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdtools.zip
+            unzip -qo cmdtools.zip -d "$SDK_DIR/cmdline-tools"
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mv "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+            rm -f cmdtools.zip
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses || true
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          fi
+          mkdir -p "$SDK_DIR/tools/bin"
+          cat << 'EOF' > "$SDK_DIR/tools/bin/sdkmanager"
+          #!/usr/bin/env bash
+          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
+          ARGS=()
+          for arg in "$@"; do
+            case "$arg" in
+              "build-tools;"*rc*|"build-tools;"*alpha*|"build-tools;"*beta*)
+                ARGS+=("build-tools;34.0.0")
+                ;;
+              *)
+                ARGS+=("$arg")
+                ;;
+            esac
+          done
+          exec "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "${ARGS[@]}"
+          EOF
+          chmod +x "$SDK_DIR/tools/bin/sdkmanager"
+
+      - name: Inject Telegram Secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+        run: |
+          python3 - << 'EOF'
+          import os, glob, sys
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          admin_id = os.environ.get("TELEGRAM_ADMIN_ID", "").strip()
+
+          if not token or not admin_id:
+              print("❌ ERROR: TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_ID secret is missing in GitHub Repository Secrets!")
+              sys.exit(1)
+
+          replaced_files = 0
+          for py_file in glob.glob("*.py"):
+              with open(py_file, "r", encoding="utf-8") as f:
+                  content = f.read()
+              if "GITHUB_SECRET_TELEGRAM_BOT_TOKEN" in content or "GITHUB_SECRET_TELEGRAM_ADMIN_ID" in content:
+                  new_content = content.replace("GITHUB_SECRET_TELEGRAM_BOT_TOKEN", token).replace("GITHUB_SECRET_TELEGRAM_ADMIN_ID", admin_id)
+                  with open(py_file, "w", encoding="utf-8") as f:
+                      f.write(new_content)
+                  replaced_files += 1
+                  print(f"✅ Secrets injected into {py_file}")
+
+          if replaced_files == 0:
+              print("❌ ERROR: Placeholder strings not found in any *.py file!")
+              sys.exit(1)
+          EOF
+
+      - name: Decode Keystore
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > ${{ github.workspace }}/magpro.keystore
+
+      - name: Build and Sign Release APK
+        env:
+          GRADLE_OPTS: "-Xmx4096m -Dorg.gradle.daemon=false"
+          P4A_RELEASE_KEYSTORE: ${{ github.workspace }}/magpro.keystore
+          P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
+          P4A_RELEASE_KEYALIAS: magpro
+          P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          yes | buildozer android release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MagPro-Release-Build
+          path: bin/*
+          if-no-files-found: error
