@@ -162,7 +162,8 @@ APP_VERSION = '8.1.0'
 COPYRIGHT_YEAR = '2027'
 API_PORT = 5000
 CURRENCY_SYM = 'DA'
-
+HIGH_AMOUNT_WARNING_LIMIT = Decimal('1000')
+MAX_SINGLE_OP_AMOUNT = Decimal('50000')
 ROLE_ADMIN_ALIASES = ('Administrateur', 'Gérant', 'Admin', 'Manager', 'Administrator')
 
 OP_RECHARGE = 'RECHARGE'
@@ -2022,6 +2023,9 @@ class ParcProMobileApp(MDApp):
         Clock.schedule_once(self._deferred_start, 3.0 if waiting_storage_perm else 0.4)
 
     def on_pause(self):
+        if getattr(self, '_scanner_active', False) and self.sm.current == 'scanner':
+            self._stop_scanner_camera()
+            self._resume_scanner_needed = True
         return True
 
     def on_resume(self):
@@ -2031,6 +2035,10 @@ class ParcProMobileApp(MDApp):
                 keep_on = self.store.get('screen_config').get('keep_on', True)
             self.set_screen_keep_alive(keep_on)
             Clock.schedule_once(lambda dt: self._recheck_license_after_permissions(), 0.2)
+        if getattr(self, '_resume_scanner_needed', False):
+            self._resume_scanner_needed = False
+            if self.is_seller_mode and self.sm.current == 'scanner':
+                Clock.schedule_once(lambda dt: self._start_scanner_camera(), 0.25)
         return True
 
     def on_stop(self):
@@ -5246,19 +5254,20 @@ class ParcProMobileApp(MDApp):
             except Exception:
                 pass
 
-        code = str(card.get('card_code', ''))
-        content = MDBoxLayout(orientation='vertical', size_hint_y=None, adaptive_height=True, spacing=dp(11), padding=[0, dp(2), 0, dp(2)])
+        card_state = dict(card)
+        code = str(card_state.get('card_code', ''))
+        content = MDBoxLayout(orientation='vertical', size_hint_y=None, adaptive_height=True, spacing=dp(10), padding=[0, dp(2), 0, dp(2)])
 
-        hdr_card = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(62), radius=[14], elevation=0, md_bg_color=(0.94, 0.97, 1, 1), line_color=(0.76, 0.86, 0.97, 1), line_width=1, padding=[dp(12), 0], spacing=dp(10))
+        hdr_card = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(60), radius=[14], elevation=0, md_bg_color=(0.94, 0.97, 1, 1), line_color=(0.76, 0.86, 0.97, 1), line_width=1, padding=[dp(12), 0], spacing=dp(10))
         hdr_card.add_widget(self._ui_icon_pill('credit-card-check', (1, 1, 1, 0.95), (0.05, 0.32, 0.76, 1), size_dp=40, radius=12, icon_size='22sp'))
         h_box = MDBoxLayout(orientation='vertical', pos_hint={'center_y': 0.5}, spacing=dp(2))
         h_box.add_widget(self._ui_wrap_label(f'Carte : {code}', font_style='Subtitle1', bold=True, theme_color='Primary', min_h=22))
-        lbl_holder = self._ui_wrap_label(card.get('holder_name') or 'Sans titulaire', font_style='Caption', theme_color='Secondary', min_h=16)
+        lbl_holder = self._ui_wrap_label(card_state.get('holder_name') or 'Sans titulaire', font_style='Caption', theme_color='Secondary', min_h=16)
         h_box.add_widget(lbl_holder)
         hdr_card.add_widget(h_box)
         content.add_widget(hdr_card)
 
-        bal_card = MDCard(orientation='vertical', size_hint=(1, None), height=dp(74), radius=[14], elevation=0, md_bg_color=(0.90, 0.98, 0.92, 1), line_color=(0.04, 0.58, 0.22, 0.35), line_width=1.2, padding=[dp(12), dp(8)])
+        bal_card = MDCard(orientation='vertical', size_hint=(1, None), height=dp(72), radius=[14], elevation=0, md_bg_color=(0.90, 0.98, 0.92, 1), line_color=(0.04, 0.58, 0.22, 0.35), line_width=1.2, padding=[dp(12), dp(8)])
         bal_card.add_widget(MDLabel(text='SOLDE ACTUEL DISPONIBLE', font_size='11sp', bold=True, halign='center', theme_text_color='Custom', text_color=(0.04, 0.44, 0.17, 1), size_hint_y=None, height=dp(18)))
         lbl_bal = MDLabel(text='', font_name='ArabicFont', font_size='22sp', bold=True, halign='center', theme_text_color='Custom', text_color=(0.03, 0.50, 0.18, 1))
         bal_card.add_widget(lbl_bal)
@@ -5267,7 +5276,7 @@ class ParcProMobileApp(MDApp):
         stats_card = MDCard(orientation='vertical', size_hint=(1, None), adaptive_height=True, radius=[14], elevation=0, md_bg_color=(0.98, 0.99, 1, 1), line_color=(0.87, 0.90, 0.94, 1), line_width=1, padding=[dp(12), dp(10)], spacing=dp(6))
 
         def _info_row(left_t: str):
-            r = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(24))
+            r = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(22))
             r.add_widget(MDLabel(text=left_t, font_style='Caption', bold=True, theme_text_color='Secondary', size_hint_x=0.5))
             v_lbl = MDLabel(text='...', font_name='ArabicFont', font_style='Caption', bold=True, theme_text_color='Primary', halign='right', size_hint_x=0.5)
             r.add_widget(v_lbl)
@@ -5280,6 +5289,7 @@ class ParcProMobileApp(MDApp):
         content.add_widget(stats_card)
 
         def _populate(c_obj: dict):
+            card_state.update(c_obj)
             bal = FinancialEngine.to_decimal(c_obj.get('balance', 0))
             rech = FinancialEngine.to_decimal(c_obj.get('total_recharged', 0))
             ded = FinancialEngine.to_decimal(c_obj.get('total_deducted', 0))
@@ -5293,15 +5303,69 @@ class ParcProMobileApp(MDApp):
             lbl_rech.text = FinancialEngine.format_da(rech)
             lbl_ded.text = FinancialEngine.format_da(ded)
 
-        _populate(card)
+        _populate(card_state)
 
         dlg_ref = {'dlg': None}
-        btns = MDBoxLayout(orientation='horizontal', spacing=dp(8), size_hint=(1, None), height=dp(46))
-        btns.add_widget(self._ui_card_btn('FERMER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.42, height=46, on_release=lambda *a: dlg_ref['dlg'].dismiss() if dlg_ref['dlg'] else None))
-        btns.add_widget(self._ui_card_btn('RECHARGER', (0.04, 0.62, 0.25, 1), icon='plus-circle-outline', size_hint_x=0.58, height=46, elevation=1, on_release=lambda *a: [dlg_ref['dlg'].dismiss() if dlg_ref['dlg'] else None, self.open_admin_recharge_dialog(card)]))
-        content.add_widget(btns)
 
-        dlg = MDDialog(title='', type='custom', content_cls=content, size_hint=(0.92, None), radius=[20, 20, 20, 20], buttons=[])
+        def _launch_op(mode_op: str):
+            if mode_op == OP_REMOVE and FinancialEngine.to_decimal(card_state.get('balance', 0)) <= 0:
+                self.notify('Solde vide (0 DA) : aucun retrait possible.', 'warning')
+                return
+            if dlg_ref['dlg']:
+                dlg_ref['dlg'].dismiss()
+            self.open_admin_operation_dialog(card_state, initial_mode=mode_op)
+
+        content.add_widget(
+            self._ui_card_btn(
+                'RECHARGER (+)',
+                (0.04, 0.62, 0.25, 1),
+                icon='plus-circle-outline',
+                height=46,
+                font_size='14sp',
+                elevation=1,
+                on_release=lambda *a: _launch_op(OP_RECHARGE),
+            )
+        )
+
+        row_ops = MDBoxLayout(orientation='horizontal', spacing=dp(8), size_hint=(1, None), height=dp(44))
+        row_ops.add_widget(
+            self._ui_card_btn(
+                'MODIFIER (=)',
+                (0.09, 0.44, 0.84, 1),
+                icon='tune-vertical',
+                size_hint_x=0.50,
+                height=44,
+                font_size='13sp',
+                elevation=1,
+                on_release=lambda *a: _launch_op(OP_ADJUST),
+            )
+        )
+        row_ops.add_widget(
+            self._ui_card_btn(
+                'RETIRER (-)',
+                (0.85, 0.42, 0.0, 1),
+                icon='cash-minus',
+                size_hint_x=0.50,
+                height=44,
+                font_size='13sp',
+                elevation=1,
+                on_release=lambda *a: _launch_op(OP_REMOVE),
+            )
+        )
+        content.add_widget(row_ops)
+
+        content.add_widget(
+            self._ui_card_btn(
+                'FERMER',
+                (0.92, 0.93, 0.95, 1),
+                text_color=(0.35, 0.35, 0.4, 1),
+                height=42,
+                font_size='13sp',
+                on_release=lambda *a: dlg_ref['dlg'].dismiss() if dlg_ref['dlg'] else None,
+            )
+        )
+
+        dlg = MDDialog(title='', type='custom', content_cls=content, size_hint=(0.94, None), radius=[20, 20, 20, 20], buttons=[])
         dlg_ref['dlg'] = dlg
         self.card_detail_dialog = dlg
         self._fit_dialog(dlg, top_pad=12, side_pad=14, bottom_pad=12, spacer_top=0)
@@ -5313,6 +5377,256 @@ class ParcProMobileApp(MDApp):
                 f"/api/card/{urllib.parse.quote(code, safe='')}",
                 on_success=lambda res: _populate(res['card']) if (isinstance(res, dict) and res.get('status') == 'success' and dlg.parent) else None,
             )
+
+    def open_admin_recharge_dialog(self, card: dict):
+        self.open_admin_operation_dialog(card, initial_mode=OP_RECHARGE)
+
+    def open_admin_operation_dialog(self, card: dict, initial_mode: str = OP_RECHARGE):
+        if self.is_seller_mode or not card:
+            return
+        code = str(card.get('card_code', ''))
+        cur_bal = FinancialEngine.to_decimal(card.get('balance', 0))
+        if initial_mode not in (OP_RECHARGE, OP_ADJUST, OP_REMOVE):
+            initial_mode = OP_RECHARGE
+
+        content = MDBoxLayout(orientation='vertical', size_hint_y=None, adaptive_height=True, spacing=dp(10), padding=[0, dp(2), 0, 0])
+
+        class _OpTabPill(MDCard):
+            text = StringProperty('')
+            text_color = ColorProperty([0.35, 0.38, 0.45, 1])
+
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.size_hint_x = 1
+                self.size_hint_y = 1
+                self.radius = [9]
+                self.elevation = 0
+                self.ripple_behavior = True
+                self._lbl = MDLabel(text=self.text, font_name='ArabicFont', bold=True, font_size='12sp', halign='center', valign='middle', max_lines=1, theme_text_color='Custom', text_color=self.text_color)
+                self.add_widget(self._lbl)
+                self.bind(text=lambda inst, val: setattr(self._lbl, 'text', val), text_color=lambda inst, val: setattr(self._lbl, 'text_color', val))
+
+        tabs_card = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(42), radius=[12], elevation=0, md_bg_color=(0.94, 0.95, 0.97, 1), line_color=(0.84, 0.87, 0.92, 1), line_width=1, padding=dp(4), spacing=dp(4))
+        tab_btns = {
+            OP_RECHARGE: _OpTabPill(text='Recharger'),
+            OP_ADJUST: _OpTabPill(text='Modifier'),
+            OP_REMOVE: _OpTabPill(text='Retirer'),
+        }
+        for k in (OP_RECHARGE, OP_ADJUST, OP_REMOVE):
+            tabs_card.add_widget(tab_btns[k])
+        content.add_widget(tabs_card)
+
+        bal_pill = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(38), radius=[10], elevation=0, md_bg_color=(0.95, 0.97, 1, 1), line_color=(0.80, 0.88, 0.97, 1), line_width=1, padding=[dp(12), 0])
+        bal_pill.add_widget(MDLabel(text='Solde actuel :', font_name='ArabicFont', font_size='12.5sp', bold=True, theme_text_color='Secondary', halign='left', valign='middle', size_hint_x=0.5))
+        bal_pill.add_widget(MDLabel(text=FinancialEngine.format_da(cur_bal), font_name='ArabicFont', font_size='14sp', bold=True, theme_text_color='Custom', text_color=(0.05, 0.32, 0.76, 1), halign='right', valign='middle', size_hint_x=0.5))
+        content.add_widget(bal_pill)
+
+        cfg_card = self._ui_section_card((0.93, 0.99, 0.95, 1), (0.04, 0.58, 0.22, 0.35), 'cash-plus', f'Carte : {code}', icon_color=(0.04, 0.58, 0.22, 1))
+        amt_tf = MDTextField(text='500' if initial_mode == OP_RECHARGE else '', hint_text=f'Montant ({CURRENCY_SYM}) *', input_type='number', icon_right='cash')
+
+        def _amount_input_filter(substring, from_undo):
+            cleaned = ''.join(ch for ch in str(substring or '') if ch in '0123456789.')
+            if not cleaned:
+                return ''
+            cur_txt = amt_tf.text or ''
+            if getattr(amt_tf, 'selection_text', ''):
+                lo = min(amt_tf.selection_from, amt_tf.selection_to)
+                hi = max(amt_tf.selection_from, amt_tf.selection_to)
+                base = cur_txt[:lo] + cur_txt[hi:]
+                pos = lo
+            else:
+                base = cur_txt
+                pos = amt_tf.cursor_index()
+            candidate = base[:pos] + cleaned + base[pos:]
+            if re.fullmatch(r'(?:|0(?:\.\d{0,2})?|[1-9]\d{0,4}(?:\.\d{0,2})?)', candidate) is None:
+                return ''
+            return cleaned
+
+        amt_tf.input_filter = _amount_input_filter
+        cfg_card.add_widget(amt_tf)
+
+        chips = MDBoxLayout(orientation='horizontal', spacing=dp(6), size_hint=(1, None), height=dp(36))
+        for val in (100, 200, 500, 1000, 2000):
+            chips.add_widget(self._ui_card_btn(str(val), (0.88, 0.97, 0.91, 1), text_color=(0.04, 0.52, 0.20, 1), height=36, radius=9, font_size='12sp', on_release=lambda x, v=val: setattr(amt_tf, 'text', str(v))))
+        cfg_card.add_widget(chips)
+
+        preview_lbl = MDLabel(text='', font_name='ArabicFont', font_size='12sp', bold=True, halign='center', valign='middle', size_hint_y=None, height=dp(26), theme_text_color='Custom', text_color=(0.04, 0.54, 0.20, 1), max_lines=2)
+        preview_lbl.bind(width=lambda inst, w: setattr(inst, 'text_size', (max(1, w), None)))
+        cfg_card.add_widget(preview_lbl)
+        content.add_widget(cfg_card)
+
+        state = {'mode': initial_mode}
+        dlg_ref = {'dlg': None}
+
+        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(46))
+        btns.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.40, height=46, on_release=lambda *a: dlg_ref['dlg'].dismiss() if dlg_ref['dlg'] else None))
+        btn_validate = self._ui_card_btn('VALIDER', (0.04, 0.62, 0.25, 1), icon='check-circle-outline', size_hint_x=0.60, height=46, elevation=1)
+        btns.add_widget(btn_validate)
+        content.add_widget(btns)
+
+        mode_theme = {
+            OP_RECHARGE: {'color': (0.04, 0.58, 0.22, 1), 'bg': (0.93, 0.99, 0.95, 1), 'hint': f'Montant à ajouter ({CURRENCY_SYM}) *'},
+            OP_ADJUST: {'color': (0.09, 0.44, 0.84, 1), 'bg': (0.93, 0.96, 1.0, 1), 'hint': f'Nouveau solde exact ({CURRENCY_SYM}) *'},
+            OP_REMOVE: {'color': (0.85, 0.42, 0.0, 1), 'bg': (1.0, 0.96, 0.90, 1), 'hint': f'Montant à retirer ({CURRENCY_SYM}) *'},
+        }
+
+        def _update_preview(*_):
+            raw = (amt_tf.text or '').strip().rstrip('.')
+            amt = FinancialEngine.to_decimal(raw) if raw else Decimal('0')
+            m = state['mode']
+            if amt > MAX_SINGLE_OP_AMOUNT:
+                preview_lbl.text_color = (0.82, 0.14, 0.14, 1)
+                preview_lbl.text = f'Max autorisé : {FinancialEngine.format_da(MAX_SINGLE_OP_AMOUNT)}'
+                return
+            warn_pfx = '(!) > 1 000 DA  •  ' if amt > HIGH_AMOUNT_WARNING_LIMIT else ''
+            if m == OP_RECHARGE:
+                preview_lbl.text_color = (0.85, 0.42, 0.0, 1) if amt > HIGH_AMOUNT_WARNING_LIMIT else (0.04, 0.54, 0.20, 1)
+                preview_lbl.text = f'{warn_pfx}Nouveau solde : {FinancialEngine.format_da(cur_bal + amt)}'
+            elif m == OP_ADJUST:
+                diff = amt - cur_bal
+                sign_s = '+' if diff > 0 else ''
+                preview_lbl.text_color = (0.85, 0.42, 0.0, 1) if amt > HIGH_AMOUNT_WARNING_LIMIT else (0.09, 0.44, 0.84, 1)
+                preview_lbl.text = f'{warn_pfx}Variation : {sign_s}{FinancialEngine.format_da(diff)}'
+            else:
+                nb = cur_bal - amt
+                if nb < 0:
+                    preview_lbl.text_color = (0.82, 0.14, 0.14, 1)
+                    preview_lbl.text = f'Solde insuffisant ({FinancialEngine.format_da(cur_bal)})'
+                else:
+                    preview_lbl.text_color = (0.85, 0.42, 0.0, 1)
+                    preview_lbl.text = f'{warn_pfx}Nouveau solde : {FinancialEngine.format_da(nb)}'
+
+        def _select_mode(new_mode: str):
+            state['mode'] = new_mode
+            th = mode_theme[new_mode]
+            for k, tb in tab_btns.items():
+                is_sel = k == new_mode
+                tb.md_bg_color = mode_theme[k]['color'] if is_sel else (0.94, 0.95, 0.97, 1)
+                tb.text_color = (1, 1, 1, 1) if is_sel else (0.35, 0.38, 0.45, 1)
+            cfg_card.md_bg_color = th['bg']
+            cfg_card.line_color = (th['color'][0], th['color'][1], th['color'][2], 0.35)
+            btn_validate.md_bg_color = th['color']
+            amt_tf.hint_text = th['hint']
+            amt_tf.error = False
+            if new_mode == OP_ADJUST:
+                if cur_bal <= MAX_SINGLE_OP_AMOUNT:
+                    amt_tf.text = str(int(cur_bal)) if cur_bal == cur_bal.to_integral_value() else str(cur_bal.quantize(Decimal('0.01')))
+                else:
+                    amt_tf.text = ''
+            elif new_mode == OP_RECHARGE and not amt_tf.text:
+                amt_tf.text = '500'
+            elif new_mode == OP_REMOVE and amt_tf.text == str(int(cur_bal) if cur_bal == cur_bal.to_integral_value() else cur_bal):
+                amt_tf.text = ''
+            _update_preview()
+
+        for k in (OP_RECHARGE, OP_ADJUST, OP_REMOVE):
+            tab_btns[k].bind(on_release=lambda x, m=k: _select_mode(m))
+
+        amt_tf.bind(text=_update_preview)
+
+        def _send_to_server(m: str, amt_dec: Decimal):
+            if dlg_ref['dlg']:
+                dlg_ref['dlg'].dismiss()
+            endpoint_map = {
+                OP_RECHARGE: '/api/card/recharge',
+                OP_ADJUST: '/api/card/adjust',
+                OP_REMOVE: '/api/card/remove',
+            }
+            note_map = {
+                OP_RECHARGE: 'Recharge Mobile Admin',
+                OP_ADJUST: 'Ajustement Mobile Admin',
+                OP_REMOVE: 'Retrait Mobile Admin',
+            }
+            self.notify('Opération en cours...', 'info')
+            amt_payload = int(amt_dec) if amt_dec == amt_dec.to_integral_value() else float(amt_dec)
+            payload = {'card_code': code, 'amount': amt_payload, 'user_name': self.current_user_name, 'note': note_map[m]}
+
+            def _ok(res):
+                if isinstance(res, dict) and res.get('status') == 'success':
+                    nb = FinancialEngine.to_decimal(res.get('balance_after', 0))
+                    self.notify(f'Validé : Nouveau solde {FinancialEngine.format_da(nb)}', 'success')
+                    for c_it in self._cards_cache:
+                        if str(c_it.get('card_code', '')) == code:
+                            c_it['balance'] = float(nb)
+                            if m == OP_RECHARGE:
+                                c_it['total_recharged'] = float(FinancialEngine.to_decimal(c_it.get('total_recharged', 0)) + amt_dec)
+                            break
+                    if getattr(self, 'cards_dialog', None) and self.cards_dialog.parent and callable(getattr(self.cards_dialog, '_refresh_fn', None)):
+                        self.cards_dialog._refresh_fn()
+                    self._last_rendered_stats = None
+                    self.fetch_admin_stats()
+                    self._last_cards_prefetch_ts = 0.0
+                    self._prefetch_cards_silent()
+                else:
+                    self.notify(res.get('message', "Échec de l'opération."), 'error')
+
+            self._api_request_async('POST', endpoint_map[m], payload=payload, on_success=_ok, on_error=lambda sc, em, d: self.notify(em, 'error'))
+
+        def _submit(*_):
+            raw = (amt_tf.text or '').strip()
+            if not raw:
+                amt_tf.error = True
+                self.notify('Veuillez saisir un montant.', 'error')
+                return
+            if re.fullmatch(r'(?:0(?:\.\d{1,2})?|[1-9]\d{0,4}(?:\.\d{1,2})?)', raw) is None:
+                amt_tf.error = True
+                self.notify('Montant invalide (ex : 200, 500, 1000).', 'error')
+                return
+
+            amt_dec = FinancialEngine.to_decimal(raw).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            m = state['mode']
+
+            if m in (OP_RECHARGE, OP_REMOVE) and amt_dec <= 0:
+                amt_tf.error = True
+                self.notify('Le montant doit être supérieur à 0 DA.', 'error')
+                return
+
+            if amt_dec > MAX_SINGLE_OP_AMOUNT:
+                amt_tf.error = True
+                self._ui_info_dialog(
+                    'Montant refusé',
+                    f'Le montant saisi ({FinancialEngine.format_da(amt_dec)}) est trop élevé.\nMaximum autorisé : {FinancialEngine.format_da(MAX_SINGLE_OP_AMOUNT)}.',
+                    icon='alert-octagon-outline',
+                )
+                return
+
+            if m == OP_REMOVE and amt_dec > cur_bal:
+                amt_tf.error = True
+                self.notify(f'Solde insuffisant (Disponible : {FinancialEngine.format_da(cur_bal)}).', 'error')
+                return
+
+            if amt_dec > HIGH_AMOUNT_WARNING_LIMIT:
+                if self.scanner_sound_enabled:
+                    self.play_sound('error')
+                op_label = OP_VISUALS.get(m, {}).get('label', m)
+                warn_msg = (
+                    f'Attention : le montant saisi dépasse {FinancialEngine.format_da(HIGH_AMOUNT_WARNING_LIMIT)} !\n\n'
+                    f'Opération : {op_label}\n'
+                    f'Montant saisi : {FinancialEngine.format_da(amt_dec)}\n\n'
+                    'Vérifiez bien le montant avant de confirmer.'
+                )
+                self._ui_confirm_dialog(
+                    'Avertissement — Montant élevé',
+                    warn_msg,
+                    confirm_text='CONFIRMER',
+                    cancel_text='MODIFIER',
+                    icon='alert-outline',
+                    accent_color=(0.85, 0.42, 0.0, 1),
+                    soft_bg=(1, 0.96, 0.90, 1),
+                    on_confirm=lambda: _send_to_server(m, amt_dec),
+                )
+                return
+
+            _send_to_server(m, amt_dec)
+
+        btn_validate.bind(on_release=_submit)
+        _select_mode(initial_mode)
+
+        dlg = MDDialog(title='', type='custom', content_cls=content, size_hint=(0.94, None), radius=[18, 18, 18, 18], buttons=[])
+        dlg_ref['dlg'] = dlg
+        self._active_info_dialog = dlg
+        self._fit_dialog(dlg, top_pad=12, side_pad=14, bottom_pad=12, spacer_top=0)
+        dlg.open()
 
     def open_admin_recharge_dialog(self, card: dict):
         if self.is_seller_mode:
@@ -5551,10 +5865,10 @@ class ParcProMobileApp(MDApp):
             size_hint=(1, 0.42),
             radius=[18],
             elevation=1,
-            md_bg_color=(1, 1, 1, 1),
+            md_bg_color=(0, 0, 0, 1),
             line_color=(0.76, 0.85, 0.97, 1),
             line_width=1.3,
-            padding=dp(4),
+            padding=dp(3),
         )
         cam_area = MDFloatLayout()
         self.cam_area_ref = cam_area
@@ -5564,16 +5878,9 @@ class ParcProMobileApp(MDApp):
         cam_area.add_widget(preview_clip)
 
         with cam_area.canvas.after:
-            self._scan_box_color = Color(0.06, 0.75, 0.45, 0.95)
-            self._corner_tl_h = Line(points=[0, 0, 10, 0], width=dp(2.8))
-            self._corner_tl_v = Line(points=[0, 0, 0, 10], width=dp(2.8))
-            self._corner_tr_h = Line(points=[0, 0, 10, 0], width=dp(2.8))
-            self._corner_tr_v = Line(points=[0, 0, 0, 10], width=dp(2.8))
-            self._corner_bl_h = Line(points=[0, 0, 10, 0], width=dp(2.8))
-            self._corner_bl_v = Line(points=[0, 0, 0, 10], width=dp(2.8))
-            self._corner_br_h = Line(points=[0, 0, 10, 0], width=dp(2.8))
-            self._corner_br_v = Line(points=[0, 0, 0, 10], width=dp(2.8))
-            self._laser_color = Color(0.95, 0.25, 0.28, 0.92)
+            self._scan_box_color = Color(0.20, 0.83, 0.60, 0.92)
+            self._scan_box_line = Line(rounded_rectangle=(0, 0, 100, 100, dp(10)), width=dp(2.2))
+            self._laser_color = Color(0.94, 0.27, 0.27, 0.95)
             self._laser_rect = Rectangle(pos=(0, 0), size=(100, dp(2)))
             self._focus_ring_color = Color(0.98, 0.75, 0.14, 0.0)
             self._focus_ring_line = Line(circle=(0, 0, dp(26)), width=dp(2))
@@ -5583,7 +5890,11 @@ class ParcProMobileApp(MDApp):
         def _on_cam_touch(inst, touch):
             if not inst.collide_point(*touch.pos):
                 return False
-            for ctrl in (self.btn_scan_zoom, self.btn_scan_torch):
+            for ctrl in (
+                getattr(self, 'btn_scan_zoom', None),
+                getattr(self, 'btn_scan_torch', None),
+                getattr(self, 'btn_scan_pause', None),
+            ):
                 if ctrl and not ctrl.disabled and ctrl.opacity > 0 and ctrl.collide_point(*touch.pos):
                     return False
             self._trigger_tap_to_focus(touch.pos)
@@ -5591,15 +5902,19 @@ class ParcProMobileApp(MDApp):
 
         cam_area.bind(on_touch_down=_on_cam_touch)
 
-        self.btn_scan_torch = self._ui_icon_pill('flashlight-off', (0.05, 0.32, 0.76, 0.85), (1, 1, 1, 1), on_release=self._toggle_camera_torch, size_dp=38, radius=19, icon_size='19sp', border_color=(1, 1, 1, 0.4))
-        self.btn_scan_torch.pos_hint = {'y': 0.05, 'x': 0.04}
+        self.btn_scan_torch = self._ui_icon_pill('flashlight-off', (0.15, 0.15, 0.18, 0.78), (1, 1, 1, 1), on_release=self._toggle_camera_torch, size_dp=38, radius=19, icon_size='19sp', border_color=(1, 1, 1, 0.35))
+        self.btn_scan_torch.pos_hint = {'y': 0.05, 'x': 0.03}
         self.btn_scan_torch.opacity = 0
         self.btn_scan_torch.disabled = True
 
-        self.btn_scan_zoom = MDRaisedButton(text='1x', font_size='13sp', elevation=0, md_bg_color=(0.05, 0.32, 0.76, 0.85), text_color=(1, 1, 1, 1), size_hint=(None, None), size=(dp(52), dp(36)), pos_hint={'y': 0.05, 'center_x': 0.5}, opacity=0, disabled=True, on_release=self._toggle_camera_zoom)
+        self.btn_scan_zoom = MDRaisedButton(text='1x', font_size='13sp', elevation=0, md_bg_color=(0.15, 0.15, 0.18, 0.78), text_color=(1, 1, 1, 1), size_hint=(None, None), size=(dp(52), dp(36)), pos_hint={'y': 0.05, 'center_x': 0.5}, opacity=0, disabled=True, on_release=self._toggle_camera_zoom)
+
+        self.btn_scan_pause = self._ui_icon_pill('pause', (0.15, 0.15, 0.18, 0.78), (1, 1, 1, 1), on_release=self._toggle_camera_pause, size_dp=38, radius=19, icon_size='19sp', border_color=(1, 1, 1, 0.35))
+        self.btn_scan_pause.pos_hint = {'y': 0.05, 'right': 0.97}
 
         cam_area.add_widget(self.btn_scan_torch)
         cam_area.add_widget(self.btn_scan_zoom)
+        cam_area.add_widget(self.btn_scan_pause)
         cam_card.add_widget(cam_area)
         root.add_widget(cam_card)
 
@@ -5665,6 +5980,7 @@ class ParcProMobileApp(MDApp):
         self._recent_scan_times = {}
         self._frame_scan_tick = 0
         self.is_detecting_frame = False
+        self.is_scanner_paused = False
         self._laser_phase = 0.0
         self._laser_dir = 1.0
         self.scanner_start_time = time.time()
@@ -5682,6 +5998,17 @@ class ParcProMobileApp(MDApp):
         self._zoom_ratios = []
         self._torch_active = False
         self._torch_supported = False
+
+        if getattr(self, 'btn_scan_pause', None):
+            self.btn_scan_pause._ico.icon = 'pause'
+            self.btn_scan_pause.md_bg_color = (0.15, 0.15, 0.18, 0.78)
+        if getattr(self, 'btn_scan_torch', None):
+            self.btn_scan_torch._ico.icon = 'flashlight-off'
+            self.btn_scan_torch.md_bg_color = (0.15, 0.15, 0.18, 0.78)
+        if getattr(self, '_laser_color', None):
+            self._laser_color.a = 0.95
+        if getattr(self, '_scan_box_color', None):
+            self._scan_box_color.rgba = (0.20, 0.83, 0.60, 0.92)
 
         preview_clip = getattr(self, 'preview_clip_ref', None)
         if not preview_clip:
@@ -5752,19 +6079,28 @@ class ParcProMobileApp(MDApp):
             if getattr(self, 'preview_clip_ref', None):
                 self.preview_clip_ref.clear_widgets()
             self.camera_widget = None
+        self.is_detecting_frame = False
+        self.is_scanner_paused = False
+        if getattr(self, 'btn_scan_pause', None):
+            self.btn_scan_pause._ico.icon = 'pause'
+            self.btn_scan_pause.md_bg_color = (0.15, 0.15, 0.18, 0.78)
+        if getattr(self, 'btn_scan_torch', None):
+            self.btn_scan_torch._ico.icon = 'flashlight-off'
+            self.btn_scan_torch.md_bg_color = (0.15, 0.15, 0.18, 0.78)
 
     def _get_retail_zbar_symbols(self):
         if hasattr(self, '_cached_zbar_symbols'):
             return self._cached_zbar_symbols
-        if ZBarSymbol is None:
+        try:
+            from pyzbar.pyzbar import ZBarSymbol as _ZSym
+            syms = []
+            for name in ('EAN13', 'EAN8', 'UPCA', 'UPCE', 'CODE128', 'CODE39', 'CODE93', 'I25', 'CODABAR', 'QRCODE'):
+                sym = getattr(_ZSym, name, None)
+                if sym is not None:
+                    syms.append(sym)
+            self._cached_zbar_symbols = syms if syms else None
+        except Exception:
             self._cached_zbar_symbols = None
-            return None
-        syms = [
-            getattr(ZBarSymbol, n)
-            for n in ('EAN13', 'EAN8', 'UPCA', 'UPCE', 'CODE128', 'CODE39', 'CODE93', 'I25', 'CODABAR', 'QRCODE')
-            if hasattr(ZBarSymbol, n)
-        ]
-        self._cached_zbar_symbols = syms if syms else None
         return self._cached_zbar_symbols
 
     def _get_android_camera(self):
@@ -5779,7 +6115,7 @@ class ParcProMobileApp(MDApp):
             return None
 
     def _optimize_camera_params(self):
-        if not self._scanner_active:
+        if not getattr(self, '_scanner_active', False) or self.sm.current != 'scanner':
             return
         acam = self._get_android_camera()
         if acam is None:
@@ -5788,21 +6124,21 @@ class ParcProMobileApp(MDApp):
             params = acam.getParameters()
             if params is None:
                 return
-            changed = False
+            params_changed = False
             try:
                 f_modes = params.getSupportedFocusModes()
                 if f_modes is not None:
-                    ml = [str(m) for m in f_modes.toArray()]
-                    cur_f = str(params.getFocusMode() or '')
-                    if 'continuous-picture' in ml and cur_f != 'continuous-picture':
+                    modes_list = [str(m) for m in f_modes.toArray()]
+                    cur_focus = str(params.getFocusMode() or '')
+                    if 'continuous-picture' in modes_list and cur_focus != 'continuous-picture':
                         params.setFocusMode('continuous-picture')
-                        changed = True
-                    elif 'continuous-video' in ml and cur_f not in ('continuous-picture', 'continuous-video'):
+                        params_changed = True
+                    elif 'continuous-video' in modes_list and cur_focus not in ('continuous-picture', 'continuous-video'):
                         params.setFocusMode('continuous-video')
-                        changed = True
-                    elif 'auto' in ml and not cur_f:
+                        params_changed = True
+                    elif 'auto' in modes_list and not cur_focus:
                         params.setFocusMode('auto')
-                        changed = True
+                        params_changed = True
             except Exception:
                 pass
 
@@ -5816,21 +6152,25 @@ class ParcProMobileApp(MDApp):
                         if self._current_zoom > 1.0 and self._zoom_ratios and max_ratio >= 150:
                             z_clamped = min(self._current_zoom, max_ratio / 100.0)
                             self._current_zoom = z_clamped
-                            target_h = int(round(z_clamped * 100))
-                            best_idx = min(range(len(self._zoom_ratios)), key=lambda i: abs(self._zoom_ratios[i] - target_h))
+                            target_hundred = int(round(z_clamped * 100))
+                            best_idx = min(range(len(self._zoom_ratios)), key=lambda i: abs(self._zoom_ratios[i] - target_hundred))
                             params.setZoom(best_idx)
-                            changed = True
+                            params_changed = True
                         elif max_ratio < 150:
                             self._current_zoom = 1.0
                     if getattr(self, 'btn_scan_zoom', None):
                         if self._zoom_ratios and max_ratio >= 150:
                             self.btn_scan_zoom.opacity = 1
                             self.btn_scan_zoom.disabled = False
-                            zv = self._current_zoom
-                            self.btn_scan_zoom.text = f'{int(zv)}x' if float(zv).is_integer() else f'{zv:.1f}x'
+                            z_val = self._current_zoom
+                            self.btn_scan_zoom.text = f'{int(z_val)}x' if float(z_val).is_integer() else f'{z_val:.1f}x'
+                            self.btn_scan_zoom.md_bg_color = (0.15, 0.45, 0.85, 0.85) if z_val > 1.0 else (0.15, 0.15, 0.18, 0.78)
                         else:
                             self.btn_scan_zoom.opacity = 0
                             self.btn_scan_zoom.disabled = True
+                elif getattr(self, 'btn_scan_zoom', None):
+                    self.btn_scan_zoom.opacity = 0
+                    self.btn_scan_zoom.disabled = True
             except Exception:
                 pass
 
@@ -5844,29 +6184,35 @@ class ParcProMobileApp(MDApp):
             except Exception:
                 pass
 
-            if changed:
+            if params_changed:
                 acam.setParameters(params)
         except Exception:
             pass
 
     def _trigger_tap_to_focus(self, touch_pos):
+        if getattr(self, 'is_scanner_paused', False):
+            return
         if getattr(self, '_focus_ring_line', None) and getattr(self, '_focus_ring_color', None):
             self._focus_ring_line.circle = (touch_pos[0], touch_pos[1], dp(26))
             self._focus_ring_color.a = 1.0
             if getattr(self, '_focus_ring_ev', None):
                 self._focus_ring_ev.cancel()
-            self._focus_ring_ev = Clock.schedule_once(lambda dt: setattr(self._focus_ring_color, 'a', 0.0), 0.55)
+            self._focus_ring_ev = Clock.schedule_once(
+                lambda dt: setattr(self._focus_ring_color, 'a', 0.0) if getattr(self, '_focus_ring_color', None) else None,
+                0.55,
+            )
         acam = self._get_android_camera()
         if acam is None:
             return
         try:
             params = acam.getParameters()
-            if params is not None:
-                f_modes = params.getSupportedFocusModes()
-                ml = [str(m) for m in f_modes.toArray()] if f_modes is not None else []
-                if 'auto' in ml:
-                    params.setFocusMode('auto')
-                    acam.setParameters(params)
+            if params is None:
+                return
+            f_modes = params.getSupportedFocusModes()
+            modes_list = [str(m) for m in f_modes.toArray()] if f_modes is not None else []
+            if 'auto' in modes_list:
+                params.setFocusMode('auto')
+                acam.setParameters(params)
             acam.autoFocus(None)
 
             def _restore_cont(dt):
@@ -5904,29 +6250,65 @@ class ParcProMobileApp(MDApp):
                 target = 3.0
             else:
                 target = 1.0
-            target_h = int(round(target * 100))
-            best_idx = min(range(len(self._zoom_ratios)), key=lambda i: abs(self._zoom_ratios[i] - target_h))
+            target_hundred = int(round(target * 100))
+            best_idx = min(range(len(self._zoom_ratios)), key=lambda i: abs(self._zoom_ratios[i] - target_hundred))
             params.setZoom(best_idx)
             acam.setParameters(params)
             self._current_zoom = target
-            self.store.put('scanner_config', zoom=float(target))
-            self.btn_scan_zoom.text = f'{int(target)}x' if float(target).is_integer() else f'{target:.1f}x'
+            if self.store:
+                self.store.put('scanner_config', zoom=float(target))
+            if getattr(self, 'btn_scan_zoom', None):
+                self.btn_scan_zoom.text = f'{int(target)}x' if float(target).is_integer() else f'{target:.1f}x'
+                self.btn_scan_zoom.md_bg_color = (0.15, 0.45, 0.85, 0.85) if target > 1.0 else (0.15, 0.15, 0.18, 0.78)
         except Exception:
             pass
 
     def _toggle_camera_torch(self, instance=None):
+        if not getattr(self, '_torch_supported', False):
+            self.notify('Flash non disponible', 'warning')
+            return
         acam = self._get_android_camera()
-        if acam is None or not self._torch_supported:
+        if acam is None:
             return
         try:
             params = acam.getParameters()
-            self._torch_active = not self._torch_active
+            if params is None:
+                return
+            self._torch_active = not getattr(self, '_torch_active', False)
             params.setFlashMode('torch' if self._torch_active else 'off')
             acam.setParameters(params)
-            self.btn_scan_torch._ico.icon = 'flashlight' if self._torch_active else 'flashlight-off'
-            self.btn_scan_torch.md_bg_color = (0.95, 0.65, 0.05, 0.92) if self._torch_active else (0.05, 0.32, 0.76, 0.85)
+            if getattr(self, 'btn_scan_torch', None):
+                self.btn_scan_torch._ico.icon = 'flashlight' if self._torch_active else 'flashlight-off'
+                self.btn_scan_torch.md_bg_color = (0.95, 0.65, 0.05, 0.90) if self._torch_active else (0.15, 0.15, 0.18, 0.78)
         except Exception:
-            pass
+            self._torch_active = False
+            self.notify('Flash non disponible', 'warning')
+
+    def _toggle_camera_pause(self, instance=None):
+        if not getattr(self, 'camera_widget', None):
+            return
+        self.is_scanner_paused = not getattr(self, 'is_scanner_paused', False)
+        if self.is_scanner_paused:
+            if getattr(self, '_torch_active', False):
+                self._toggle_camera_torch()
+            self.camera_widget.play = False
+            self.potential_code = None
+            self.consecutive_frames = 0
+            if getattr(self, 'btn_scan_pause', None):
+                self.btn_scan_pause._ico.icon = 'play'
+                self.btn_scan_pause.md_bg_color = (0.05, 0.65, 0.35, 0.90)
+            if getattr(self, '_laser_color', None):
+                self._laser_color.a = 0.0
+        else:
+            self.scanner_start_time = time.time()
+            self.camera_widget.play = True
+            self._zoom_initialized = False
+            if getattr(self, 'btn_scan_pause', None):
+                self.btn_scan_pause._ico.icon = 'pause'
+                self.btn_scan_pause.md_bg_color = (0.15, 0.15, 0.18, 0.78)
+            if getattr(self, '_laser_color', None):
+                self._laser_color.a = 0.95
+            Clock.schedule_once(lambda dt: self._optimize_camera_params(), 0.4)
 
     def _toggle_scanner_sound(self, instance=None):
         self.scanner_sound_enabled = not self.scanner_sound_enabled
@@ -5945,14 +6327,17 @@ class ParcProMobileApp(MDApp):
         if tex and tex.size[0] > 0 and tex.size[1] > 0:
             cam_w, cam_h = float(tex.size[0]), float(tex.size[1])
         else:
-            cam_w, cam_h = 640.0, 480.0
+            res = getattr(cam_wgt, 'resolution', (640, 480))
+            cam_w, cam_h = float(res[0]), float(res[1])
         is_android = platform == 'android'
         upright_ratio = (cam_h / cam_w) if is_android else (cam_w / cam_h)
         area_ratio = area_w / area_h
         if area_ratio > upright_ratio:
-            disp_w, disp_h = area_w, area_w / upright_ratio
+            disp_w = area_w
+            disp_h = area_w / upright_ratio
         else:
-            disp_h, disp_w = area_h, area_h * upright_ratio
+            disp_h = area_h
+            disp_w = area_h * upright_ratio
         cam_wgt.size_hint = (None, None)
         cam_wgt.size = (disp_h, disp_w) if is_android else (disp_w, disp_h)
         cam_wgt.center = preview_clip.center
@@ -5961,58 +6346,69 @@ class ParcProMobileApp(MDApp):
 
     def _update_scan_overlay_geometry(self, *args):
         cam_area = getattr(self, 'cam_area_ref', None)
-        if not cam_area or not getattr(self, '_corner_tl_h', None):
+        if not cam_area or not getattr(self, '_scan_box_line', None):
             return
         x, y = cam_area.pos
         w, h = cam_area.size
-        box_w = max(dp(60), w * 0.78)
-        box_h = min(max(dp(50), h * 0.62), dp(220))
-        bx = x + (w - box_w) / 2.0
-        by = y + (h - box_h) / 2.0
-        self._scan_box_rect = (bx, by, box_w, box_h)
-        cl = min(dp(24), box_w * 0.25, box_h * 0.25)
-        self._corner_bl_h.points = [bx, by, bx + cl, by]
-        self._corner_bl_v.points = [bx, by, bx, by + cl]
-        self._corner_br_h.points = [bx + box_w - cl, by, bx + box_w, by]
-        self._corner_br_v.points = [bx + box_w, by, bx + box_w, by + cl]
-        self._corner_tl_h.points = [bx, by + box_h, bx + cl, by + box_h]
-        self._corner_tl_v.points = [bx, by + box_h - cl, bx, by + box_h]
-        self._corner_tr_h.points = [bx + box_w - cl, by + box_h, bx + box_w, by + box_h]
-        self._corner_tr_v.points = [bx + box_w, by + box_h - cl, bx + box_w, by + box_h]
+        box_w = max(dp(40), w * 0.84)
+        box_h = min(max(dp(40), h * 0.58), dp(260))
+        box_x = x + (w - box_w) / 2.0
+        box_y = y + (h - box_h) / 2.0
+        self._scan_box_rect = (box_x, box_y, box_w, box_h)
+        self._scan_box_line.rounded_rectangle = (box_x, box_y, box_w, box_h, dp(10))
+        if getattr(self, '_laser_rect', None):
+            ly = box_y + dp(8) + max(0.0, (box_h - dp(16))) * getattr(self, '_laser_phase', 0.5)
+            self._laser_rect.pos = (box_x + dp(8), ly)
+            self._laser_rect.size = (max(dp(10), box_w - dp(16)), dp(2))
 
     def _animate_laser_step(self, dt):
-        if not getattr(self, '_laser_rect', None):
+        if getattr(self, 'is_scanner_paused', False) or not getattr(self, '_laser_rect', None):
             return
         rect = getattr(self, '_scan_box_rect', None)
         if not rect:
             return
         box_x, box_y, box_w, box_h = rect
-        phase = getattr(self, '_laser_phase', 0.0) + dt * 1.25 * getattr(self, '_laser_dir', 1.0)
+        step = dt * 1.25 * getattr(self, '_laser_dir', 1.0)
+        phase = getattr(self, '_laser_phase', 0.0) + step
         if phase >= 1.0:
-            phase, self._laser_dir = 1.0, -1.0
+            phase = 1.0
+            self._laser_dir = -1.0
         elif phase <= 0.0:
-            phase, self._laser_dir = 0.0, 1.0
+            phase = 0.0
+            self._laser_dir = 1.0
         self._laser_phase = phase
         ly = box_y + dp(8) + max(0.0, (box_h - dp(16))) * phase
-        self._laser_rect.pos = (box_x + dp(10), ly)
-        self._laser_rect.size = (max(dp(10), box_w - dp(20)), dp(2))
+        self._laser_rect.pos = (box_x + dp(8), ly)
+        self._laser_rect.size = (max(dp(10), box_w - dp(16)), dp(2))
 
     def _flash_scan_frame(self, is_success: bool):
         if not getattr(self, '_scan_box_color', None):
             return
         if getattr(self, '_flash_reset_ev', None):
             self._flash_reset_ev.cancel()
-        self._scan_box_color.rgba = (0.04, 0.78, 0.42, 1.0) if is_success else (0.94, 0.20, 0.22, 1.0)
-        self._flash_reset_ev = Clock.schedule_once(lambda dt: setattr(self._scan_box_color, 'rgba', (0.06, 0.75, 0.45, 0.95)), 0.55)
+        self._scan_box_color.rgba = (0.06, 0.72, 0.50, 1.0) if is_success else (0.94, 0.27, 0.27, 1.0)
+        self._flash_reset_ev = Clock.schedule_once(
+            lambda dt: setattr(self._scan_box_color, 'rgba', (0.20, 0.83, 0.60, 0.92)) if getattr(self, '_scan_box_color', None) else None,
+            0.46,
+        )
+
+    def _has_open_modal_dialog(self) -> bool:
+        for d_attr in ('_active_confirm_dialog', '_active_info_dialog', 'about_dialog', '_logout_dialog', '_exit_dialog'):
+            d = getattr(self, d_attr, None)
+            if d and d.parent:
+                return True
+        return False
 
     def detect_barcode_frame(self, dt):
         if not self._scanner_active or self.sm.current != 'scanner':
             return
-        if self.is_detecting_frame or self._is_processing_scan:
+        if getattr(self, 'is_scanner_paused', False) or self.is_detecting_frame or self._is_processing_scan:
+            return
+        if self._has_open_modal_dialog():
             return
         if not getattr(self, 'camera_widget', None) or not self.camera_widget.texture:
             return
-        if time.time() - getattr(self, 'scanner_start_time', 0) < 0.7:
+        if time.time() - getattr(self, 'scanner_start_time', 0) < 0.8:
             return
         try:
             tex = self.camera_widget.texture
@@ -6023,7 +6419,11 @@ class ParcProMobileApp(MDApp):
                 return
             self.is_detecting_frame = True
             sid = self._scanner_session_id
-            threading.Thread(target=self._decode_frame_worker, args=(raw_pixels, tex_size, color_fmt, sid), daemon=True).start()
+            threading.Thread(
+                target=self._decode_frame_worker,
+                args=(raw_pixels, tex_size, color_fmt, sid),
+                daemon=True,
+            ).start()
         except Exception:
             self.is_detecting_frame = False
 
@@ -6032,17 +6432,23 @@ class ParcProMobileApp(MDApp):
         self._frame_scan_tick = getattr(self, '_frame_scan_tick', 0) + 1
         if vw < 400 or vh < 300 or (self._frame_scan_tick % 4 == 0):
             return img, False
-        sx, sy = int(vw * 0.02), int(vh * 0.16)
-        ex, ey = max(sx + 160, int(vw * 0.98)), max(sy + 120, int(vh * 0.84))
+        sx = int(vw * 0.02)
+        sy = int(vh * 0.16)
+        ex = max(sx + 160, int(vw * 0.98))
+        ey = max(sy + 120, int(vh * 0.84))
         return img.crop((sx, sy, min(vw, ex), min(vh, ey))), True
 
     def _pick_best_detected_code(self, bcs, is_roi: bool, surf_w: int, surf_h: int):
         if not bcs:
             return None
-        cx, cy = surf_w / 2.0, surf_h / 2.0
-        best, best_dist = None, float('inf')
+        center_x = surf_w / 2.0
+        center_y = surf_h / 2.0
+        best = None
+        best_dist = float('inf')
+
         for b in bcs:
-            if not getattr(b, 'data', None):
+            raw_data = getattr(b, 'data', None)
+            if not raw_data:
                 continue
             fmt_str = str(getattr(b, 'type', '') or '').lower()
             is_qr = 'qr' in fmt_str
@@ -6053,16 +6459,67 @@ class ParcProMobileApp(MDApp):
                 if is_roi and not is_qr and surf_w > 0 and surf_h > 0:
                     if rect.left < 4 or rect.top < 4 or (rect.left + rect.width) > (surf_w - 4) or (rect.top + rect.height) > (surf_h - 4):
                         continue
-                dist = math.hypot(rect.left + rect.width / 2.0 - cx, rect.top + rect.height / 2.0 - cy)
+                bx = rect.left + rect.width / 2.0
+                by = rect.top + rect.height / 2.0
+                dist = math.hypot(bx - center_x, by - center_y)
                 if dist < best_dist:
-                    best_dist, best = dist, b
+                    best_dist = dist
+                    best = b
             elif best is None:
                 best = b
-        if not best:
+
+        if best is None:
             return None
         code_str = best.data.decode('utf-8', errors='ignore').strip()
         fmt_str = str(getattr(best, 'type', '') or '')
         return (code_str, fmt_str) if code_str else None
+
+    def _decode_frame_worker(self, raw_pixels: bytes, tex_size: tuple, color_fmt: str, session_id: int):
+        try:
+            if session_id != self._scanner_session_id:
+                return
+            mode = 'RGB' if color_fmt == 'RGB' else 'RGBA'
+            img = Image.frombytes(mode=mode, size=tex_size, data=raw_pixels).convert('L')
+            if platform == 'android':
+                img = img.transpose(Image.ROTATE_270)
+            target_img, is_roi = self._detect_frame_target(img)
+            symbols = self._get_retail_zbar_symbols()
+            bcs = zbar_decode(target_img, symbols=symbols) if symbols else zbar_decode(target_img)
+            picked = self._pick_best_detected_code(bcs, is_roi, target_img.size[0], target_img.size[1])
+            if not picked and session_id == self._scanner_session_id:
+                try:
+                    from pyzbar.pyzbar import ZBarSymbol as _ZSym
+                    qr_syms = [_ZSym.QRCODE] if hasattr(_ZSym, 'QRCODE') else symbols
+                except Exception:
+                    qr_syms = symbols
+                flipped_img = target_img.transpose(Image.FLIP_LEFT_RIGHT)
+                qr_candidates = [flipped_img]
+                try:
+                    tick = getattr(self, '_frame_scan_tick', 0)
+                    if tick % 2 == 0:
+                        qr_candidates.append(ImageOps.autocontrast(target_img, cutoff=2))
+                    else:
+                        qr_candidates.append(ImageOps.autocontrast(flipped_img, cutoff=2))
+                    if tick % 4 == 2:
+                        qr_candidates.append(ImageOps.invert(target_img))
+                    elif tick % 4 == 3:
+                        qr_candidates.append(ImageOps.invert(flipped_img))
+                except Exception:
+                    pass
+                for cand in qr_candidates:
+                    if session_id != self._scanner_session_id:
+                        return
+                    qr_bcs = zbar_decode(cand, symbols=qr_syms) if qr_syms else zbar_decode(cand)
+                    picked = self._pick_best_detected_code(qr_bcs, False, cand.size[0], cand.size[1])
+                    if picked:
+                        break
+            if picked and session_id == self._scanner_session_id:
+                code_str, fmt_str = picked
+                Clock.schedule_once(lambda dt, c=code_str, f=fmt_str, sid=session_id: self._on_barcode_detected(c, f, sid), 0)
+        except Exception:
+            pass
+        finally:
+            self.is_detecting_frame = False
 
     def _evaluate_retail_code(self, code: str, format_str: str) -> dict:
         if not code:
@@ -6091,80 +6548,66 @@ class ParcProMobileApp(MDApp):
             return {'valid': True, 'checksum_ok': matched and len(code) in (8, 12, 13), 'is_qr': False, 'is_weak_1d': is_weak_1d}
         return {'valid': True, 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': is_weak_1d}
 
-    def _decode_frame_worker(self, raw_pixels: bytes, tex_size: tuple, color_fmt: str, session_id: int):
-        try:
-            if session_id != self._scanner_session_id:
-                return
-            mode = 'RGB' if color_fmt == 'RGB' else 'RGBA'
-            img = Image.frombytes(mode=mode, size=tex_size, data=raw_pixels).convert('L')
-            if platform == 'android':
-                img = img.transpose(Image.ROTATE_270)
-            target_img, is_roi = self._detect_frame_target(img)
-            symbols = self._get_retail_zbar_symbols()
-            bcs = zbar_decode(target_img, symbols=symbols) if symbols else zbar_decode(target_img)
-            picked = self._pick_best_detected_code(bcs, is_roi, target_img.size[0], target_img.size[1])
-            if not picked and session_id == self._scanner_session_id:
-                qr_syms = [ZBarSymbol.QRCODE] if (ZBarSymbol is not None and hasattr(ZBarSymbol, 'QRCODE')) else symbols
-                flipped_img = target_img.transpose(Image.FLIP_LEFT_RIGHT)
-                qr_candidates = [flipped_img]
-                try:
-                    tick = getattr(self, '_frame_scan_tick', 0)
-                    qr_candidates.append(ImageOps.autocontrast(target_img if tick % 2 == 0 else flipped_img, cutoff=2))
-                    if tick % 4 == 2:
-                        qr_candidates.append(ImageOps.invert(target_img))
-                    elif tick % 4 == 3:
-                        qr_candidates.append(ImageOps.invert(flipped_img))
-                except Exception:
-                    pass
-                for cand in qr_candidates:
-                    if session_id != self._scanner_session_id:
-                        return
-                    qr_bcs = zbar_decode(cand, symbols=qr_syms) if qr_syms else zbar_decode(cand)
-                    picked = self._pick_best_detected_code(qr_bcs, False, cand.size[0], cand.size[1])
-                    if picked:
-                        break
-            if picked and session_id == self._scanner_session_id:
-                Clock.schedule_once(lambda dt, c=picked[0], f=picked[1], sid=session_id: self._on_barcode_detected(c, f, sid), 0)
-        except Exception:
-            pass
-        finally:
-            self.is_detecting_frame = False
-
     def _on_barcode_detected(self, raw_code: str, format_str: str, session_id: int):
-        if session_id != self._scanner_session_id or not self._scanner_active:
+        if session_id != getattr(self, '_scanner_session_id', 0) or not self._scanner_active:
             return
+        if self.sm.current != 'scanner' or getattr(self, 'is_scanner_paused', False) or self._has_open_modal_dialog():
+            return
+
         clean_code = re.sub(r'[\r\n\t\x00-\x1f\x7f]', '', str(raw_code or '')).strip()
         if not clean_code:
             return
+
         check = self._evaluate_retail_code(clean_code, format_str)
         if not check['valid']:
             return
 
         now = time.time()
         if clean_code == getattr(self, 'potential_code', None) and (now - getattr(self, '_consensus_ts', 0.0)) <= 0.95:
-            self.consecutive_frames += 1
+            self.consecutive_frames = getattr(self, 'consecutive_frames', 0) + 1
         else:
             self.potential_code = clean_code
             self.consecutive_frames = 1
         self._consensus_ts = now
 
-        required_hits = 2
-        if check['is_weak_1d'] or (not check['checksum_ok'] and len(clean_code) <= 5 and not check['is_qr']):
-            required_hits = 3
+        required_hits = 3
+        if check['is_qr']:
+            required_hits = 2
+        elif check['is_weak_1d'] or (not check['checksum_ok'] and len(clean_code) <= 5):
+            required_hits = 4
         if self.consecutive_frames < required_hits:
             return
 
-        last_t = self._recent_scan_times.get(clean_code, 0.0)
-        if (now - last_t) < 2.0 or (now - self._last_any_scan_time) < 0.7:
+        cooldown = 1.5
+        recent_map = getattr(self, '_recent_scan_times', {})
+        last_code_ts = recent_map.get(clean_code, 0.0)
+        if (clean_code == getattr(self, '_last_scanned_code', '') and (now - getattr(self, 'last_scan_time', 0.0)) < cooldown) or (now - last_code_ts) < cooldown:
             return
-        self._recent_scan_times[clean_code] = now
-        if len(self._recent_scan_times) > 100:
-            for k in [k for k, v in self._recent_scan_times.items() if (now - v) > 10.0]:
-                del self._recent_scan_times[k]
+        if (now - getattr(self, '_last_any_scan_time', 0.0)) < 0.4:
+            return
+
+        self._last_scanned_code = clean_code
+        self.last_scan_time = now
         self._last_any_scan_time = now
+        recent_map[clean_code] = now
+        if len(recent_map) > 100:
+            for k in [k for k, v in recent_map.items() if (now - v) > 10.0]:
+                del recent_map[k]
+        self._recent_scan_times = recent_map
         self.potential_code = None
         self.consecutive_frames = 0
+
         self._process_card_scan(clean_code)
+
+    def _handle_manual_scan_submit(self):
+        if not getattr(self, 'scan_manual_field', None):
+            return
+        code = re.sub(r'[\r\n\t\x00-\x1f\x7f]', '', str(self.scan_manual_field.text or '')).strip()
+        if not code:
+            return
+        self.scan_manual_field.text = ''
+        self.scan_manual_field.focus = False
+        self._process_card_scan(code)
 
     def _process_card_scan(self, card_code: str):
         if self._is_processing_scan or not self.is_seller_mode:
@@ -6317,7 +6760,27 @@ class ParcProMobileApp(MDApp):
 
         content = MDBoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None, adaptive_height=True, padding=[0, dp(4), 0, 0])
         card_cfg = self._ui_section_card((0.96, 0.98, 1, 1), (0.82, 0.89, 0.97, 1), 'ferris-wheel', 'Tarif - Scan')
-        amt_tf = MDTextField(text=str(self.deduct_amount), hint_text=f'Montant à déduire par scan ({CURRENCY_SYM}) *', input_filter='int', icon_right='minus-circle-outline')
+        amt_tf = MDTextField(text=str(self.deduct_amount), hint_text=f'Montant à déduire par scan ({CURRENCY_SYM}) *', input_type='number', icon_right='minus-circle-outline')
+
+        def _tariff_input_filter(substring, from_undo):
+            cleaned = ''.join(ch for ch in str(substring or '') if ch in '0123456789')
+            if not cleaned:
+                return ''
+            cur_txt = amt_tf.text or ''
+            if getattr(amt_tf, 'selection_text', ''):
+                lo = min(amt_tf.selection_from, amt_tf.selection_to)
+                hi = max(amt_tf.selection_from, amt_tf.selection_to)
+                base = cur_txt[:lo] + cur_txt[hi:]
+                pos = lo
+            else:
+                base = cur_txt
+                pos = amt_tf.cursor_index()
+            candidate = base[:pos] + cleaned + base[pos:]
+            if re.fullmatch(r'(?:|[1-9]\d{0,4})', candidate) is None:
+                return ''
+            return cleaned
+
+        amt_tf.input_filter = _tariff_input_filter
         attr_tf = SmartTextField(text=self.attraction_name, hint_text='Nom du Manège / Zone *', icon_right='tag-text-outline')
         card_cfg.add_widget(amt_tf)
         card_cfg.add_widget(attr_tf)
@@ -6342,20 +6805,45 @@ class ParcProMobileApp(MDApp):
             if reopen_ip_settings:
                 self.open_ip_settings()
 
-        def _save(*_):
-            raw_a = amt_tf.text.strip()
-            if not raw_a or not raw_a.isdigit() or int(raw_a) <= 0:
-                amt_tf.error = True
-                self.notify('Veuillez saisir un montant supérieur à 0 DA.', 'error')
-                return
-            attr_s = attr_tf.get_value().strip() or 'Manège Principal'
-            self.deduct_amount = int(raw_a)
+        def _commit_save(val_int: int, attr_s: str, auto_val: bool):
+            self.deduct_amount = val_int
             self.attraction_name = attr_s
-            self.auto_deduct_on_scan = bool(auto_chk.active)
+            self.auto_deduct_on_scan = auto_val
             self.store.put('deduction_config', amount=self.deduct_amount, attraction_name=self.attraction_name, auto_deduct=self.auto_deduct_on_scan, sound=self.scanner_sound_enabled)
             self._refresh_deduct_banner()
             _close()
             self.notify(f'Enregistré : -{FinancialEngine.format_da(self.deduct_amount)} ({self.attraction_name})', 'success')
+
+        def _save(*_):
+            raw_a = amt_tf.text.strip()
+            if not raw_a or re.fullmatch(r'[1-9]\d{0,4}', raw_a) is None:
+                amt_tf.error = True
+                self.notify('Veuillez saisir un tarif valide (> 0 DA).', 'error')
+                return
+            val_int = int(raw_a)
+            if Decimal(val_int) > MAX_SINGLE_OP_AMOUNT:
+                amt_tf.error = True
+                self._ui_info_dialog(
+                    'Tarif refusé',
+                    f'Le tarif saisi ({FinancialEngine.format_da(val_int)}) dépasse le maximum autorisé ({FinancialEngine.format_da(MAX_SINGLE_OP_AMOUNT)}).',
+                    icon='alert-octagon-outline',
+                )
+                return
+            attr_s = attr_tf.get_value().strip() or 'Manège Principal'
+            auto_val = bool(auto_chk.active)
+            if Decimal(val_int) > HIGH_AMOUNT_WARNING_LIMIT:
+                self._ui_confirm_dialog(
+                    'Avertissement — Tarif élevé',
+                    f'Attention : le tarif par scan dépasse {FinancialEngine.format_da(HIGH_AMOUNT_WARNING_LIMIT)} !\n\nTarif saisi : {FinancialEngine.format_da(val_int)}\n\nConfirmer ce tarif ?',
+                    confirm_text='CONFIRMER',
+                    cancel_text='MODIFIER',
+                    icon='alert-outline',
+                    accent_color=(0.85, 0.42, 0.0, 1),
+                    soft_bg=(1, 0.96, 0.90, 1),
+                    on_confirm=lambda: _commit_save(val_int, attr_s, auto_val),
+                )
+                return
+            _commit_save(val_int, attr_s, auto_val)
 
         btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(46))
         btns.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.40, height=46, on_release=_close))
