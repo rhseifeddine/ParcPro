@@ -1390,6 +1390,10 @@ class ParcProMobileApp(MDApp):
         self.session_deducted_total = Decimal('0')
         self._is_processing_scan = False
         self._scanner_active = False
+        self.same_card_cooldown = 60.0
+        self.history_retention_seconds = 86400.0
+        self._card_cooldowns = {}
+        self._dup_alert_times = {}
 
         self.dialog = None
         self.stores_dialog = None
@@ -3372,6 +3376,91 @@ class ParcProMobileApp(MDApp):
         if hasattr(self, 'scan_list_widget') and self.scan_list_widget:
             self.scan_list_widget.clear_widgets()
 
+    def _scanner_history_scope(self) -> str:
+        return f'{self.local_server_ip}|{self.external_server_ip}|{self.current_user_name}'
+
+    def _save_scanner_history(self):
+        if not self.cache_store:
+            return
+        now = time.time()
+        retention = getattr(self, 'history_retention_seconds', 86400.0)
+        cutoff = now - retention
+        cur_scope = self._scanner_history_scope()
+        self.session_scans = [
+            it for it in self.session_scans
+            if float(it.get('ts', 0) or 0) > cutoff
+        ]
+        other_items = []
+        if self.cache_store.exists('scanner_history'):
+            raw_items = self.cache_store.get('scanner_history').get('items', []) or []
+            for it in raw_items:
+                if not isinstance(it, dict):
+                    continue
+                if float(it.get('ts', 0) or 0) <= cutoff:
+                    continue
+                it_scope = it.get('scope')
+                if it_scope == cur_scope:
+                    continue
+                if not it_scope and it.get('park') == self.park_name and it.get('user') == self.current_user_name:
+                    continue
+                other_items.append(it)
+        combined = list(self.session_scans) + other_items
+        combined.sort(key=lambda it: float(it.get('ts', 0) or 0), reverse=True)
+        self.cache_store.put('scanner_history', items=combined[:2000])
+
+    def _load_scanner_history(self):
+        self._reset_scanner_session()
+        if not self.cache_store or not self.cache_store.exists('scanner_history'):
+            return
+        now = time.time()
+        retention = getattr(self, 'history_retention_seconds', 86400.0)
+        cooldown_sec = getattr(self, 'same_card_cooldown', 60.0)
+        cutoff = now - retention
+        cur_scope = self._scanner_history_scope()
+
+        raw_items = self.cache_store.get('scanner_history').get('items', []) or []
+        valid_all = []
+        my_items = []
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            ts = float(it.get('ts', 0) or 0)
+            if ts <= cutoff or ts > (now + 300.0):
+                continue
+            valid_all.append(it)
+            it_scope = it.get('scope')
+            if it_scope == cur_scope or (not it_scope and it.get('park') == self.park_name and it.get('user') == self.current_user_name):
+                my_items.append(it)
+
+        if len(valid_all) != len(raw_items):
+            self.cache_store.put('scanner_history', items=valid_all[:2000])
+
+        my_items.sort(key=lambda it: float(it.get('ts', 0) or 0), reverse=True)
+        self.session_scans = my_items
+
+        total_dec = Decimal('0')
+        cooldowns = getattr(self, '_card_cooldowns', {})
+        for it in self.session_scans:
+            if it.get('ok'):
+                total_dec += FinancialEngine.to_decimal(it.get('deducted_val', 0))
+                ts = float(it.get('ts', 0) or 0)
+                code = str(it.get('code', '') or '').strip()
+                if code and (now - ts) < cooldown_sec:
+                    until = ts + cooldown_sec
+                    if until > cooldowns.get(code, 0.0):
+                        cooldowns[code] = until
+        self._card_cooldowns = cooldowns
+        self.session_deducted_total = total_dec
+
+        if hasattr(self, 'lbl_scan_count') and self.lbl_scan_count:
+            self.lbl_scan_count.text = f'Passages : {len(self.session_scans)}'
+        if hasattr(self, 'lbl_scan_total') and self.lbl_scan_total:
+            self.lbl_scan_total.text = f'Total déduit : {FinancialEngine.format_da(self.session_deducted_total)}'
+
+        if hasattr(self, 'scan_list_widget') and self.scan_list_widget:
+            for it in reversed(self.session_scans[:300]):
+                self._prepend_session_scan_card(it, update_totals=False)
+
     def _complete_login(self, username: str, password: str, role: str):
         self.current_user_name = username
         self.current_user_role = role
@@ -3382,7 +3471,7 @@ class ParcProMobileApp(MDApp):
         self.store.put('config', ip=self.local_server_ip, ext_ip=self.external_server_ip, seller_mode=self.is_seller_mode, server_pin=cur_pin)
 
         if self.is_seller_mode:
-            self._reset_scanner_session()
+            self._load_scanner_history()
             self.notify(f'Session Caissier : {username}', 'success')
             self.open_scanner_screen(auto_start=True)
         else:
@@ -5936,6 +6025,7 @@ class ParcProMobileApp(MDApp):
         if not zbar_decode:
             self.notify('Module de lecture caméra indisponible.', 'warning')
             return
+        now = time.time()
         self.potential_code = None
         self.consecutive_frames = 0
         self._consensus_ts = 0.0
@@ -5943,12 +6033,14 @@ class ParcProMobileApp(MDApp):
         self._last_scanned_code = ''
         self.last_scan_time = 0.0
         self._recent_scan_times = {}
+        self._card_cooldowns = {k: v for k, v in getattr(self, '_card_cooldowns', {}).items() if v > now}
+        self._dup_alert_times = {k: v for k, v in getattr(self, '_dup_alert_times', {}).items() if (now - v) < 10.0}
         self._frame_scan_tick = 0
         self.is_detecting_frame = False
         self.is_scanner_paused = False
         self._laser_phase = 0.0
         self._laser_dir = 1.0
-        self.scanner_start_time = time.time()
+        self.scanner_start_time = now
         self._scanner_session_id = getattr(self, '_scanner_session_id', 0) + 1
         self._scanner_active = True
 
@@ -6489,7 +6581,7 @@ class ParcProMobileApp(MDApp):
     def _on_barcode_detected(self, raw_code: str, format_str: str, session_id: int):
         if session_id != getattr(self, '_scanner_session_id', 0) or not self._scanner_active:
             return
-        if self.sm.current != 'scanner' or getattr(self, 'is_scanner_paused', False) or self._has_open_modal_dialog():
+        if self.sm.current != 'scanner' or getattr(self, 'is_scanner_paused', False) or self._has_open_modal_dialog() or self._is_processing_scan:
             return
 
         clean_code = re.sub(r'[\r\n\t\x00-\x1f\x7f]', '', str(raw_code or '')).strip()
@@ -6511,22 +6603,32 @@ class ParcProMobileApp(MDApp):
         if self.consecutive_frames < 2:
             return
 
-        cooldown = 1.5
-        recent_map = getattr(self, '_recent_scan_times', {})
-        last_code_ts = recent_map.get(clean_code, 0.0)
-        if (clean_code == getattr(self, '_last_scanned_code', '') and (now - getattr(self, 'last_scan_time', 0.0)) < cooldown) or (now - last_code_ts) < cooldown:
+        cooldowns = getattr(self, '_card_cooldowns', {})
+        if len(cooldowns) > 200:
+            cooldowns = {k: v for k, v in cooldowns.items() if v > now}
+            self._card_cooldowns = cooldowns
+
+        blocked_until = cooldowns.get(clean_code, 0.0)
+        if now < blocked_until:
+            self.potential_code = None
+            self.consecutive_frames = 0
+            rem_sec = max(1, int(math.ceil(blocked_until - now)))
+            dup_alerts = getattr(self, '_dup_alert_times', {})
+            if (now - dup_alerts.get(clean_code, 0.0)) >= 3.5:
+                dup_alerts[clean_code] = now
+                self._dup_alert_times = dup_alerts
+                self._flash_scan_frame(False)
+                if self.scanner_sound_enabled:
+                    self.play_sound('duplicate')
+                self.notify(f'Carte déjà scannée — attendez {rem_sec} s.', 'warning')
             return
-        if (now - getattr(self, '_last_any_scan_time', 0.0)) < 0.4:
+
+        if (now - getattr(self, '_last_any_scan_time', 0.0)) < 0.6:
             return
 
         self._last_scanned_code = clean_code
         self.last_scan_time = now
         self._last_any_scan_time = now
-        recent_map[clean_code] = now
-        if len(recent_map) > 100:
-            for k in [k for k, v in recent_map.items() if (now - v) > 10.0]:
-                del recent_map[k]
-        self._recent_scan_times = recent_map
         self.potential_code = None
         self.consecutive_frames = 0
 
@@ -6535,19 +6637,24 @@ class ParcProMobileApp(MDApp):
     def _process_card_scan(self, card_code: str):
         if self._is_processing_scan or not self.is_seller_mode:
             return
+        now = time.time()
+        cooldowns = getattr(self, '_card_cooldowns', {})
+        if now < cooldowns.get(card_code, 0.0):
+            return
         if not self.is_server_reachable:
+            cooldowns[card_code] = now + 2.5
+            self._card_cooldowns = cooldowns
             self._flash_scan_frame(False)
             if self.scanner_sound_enabled:
                 self.play_sound('error')
             self.notify('Serveur hors ligne : opération impossible.', 'error')
             return
         if self.deduct_amount <= 0:
+            cooldowns[card_code] = now + 2.5
+            self._card_cooldowns = cooldowns
             self.notify("Aucun tarif configuré. Contactez l'administrateur.", 'warning')
             return
-        if self.auto_deduct_on_scan:
-            self._execute_card_deduction(card_code)
-        else:
-            self._confirm_card_deduction(card_code)
+        self._execute_card_deduction(card_code)
 
     def _confirm_card_deduction(self, card_code: str):
         self._is_processing_scan = True
@@ -6579,6 +6686,9 @@ class ParcProMobileApp(MDApp):
 
     def _execute_card_deduction(self, card_code: str):
         self._is_processing_scan = True
+        cooldowns = getattr(self, '_card_cooldowns', {})
+        cooldowns[card_code] = time.time() + 15.0
+        self._card_cooldowns = cooldowns
         self.notify(f'Validation carte {card_code}...', 'info')
 
         payload = {
@@ -6601,9 +6711,29 @@ class ParcProMobileApp(MDApp):
     @mainthread
     def _on_deduct_result(self, ok: bool, card_code: str, res: dict):
         self._is_processing_scan = False
+        now = time.time()
         now_str = datetime.now().strftime('%H:%M:%S')
+        cooldown_sec = getattr(self, 'same_card_cooldown', 60.0)
+        retention = getattr(self, 'history_retention_seconds', 86400.0)
+        cutoff = now - retention
+        cur_scope = self._scanner_history_scope()
+
+        kept = [it for it in self.session_scans if float(it.get('ts', 0) or 0) > cutoff]
+        if len(kept) != len(self.session_scans):
+            self.session_scans = kept
+            self.session_deducted_total = sum(
+                (FinancialEngine.to_decimal(it.get('deducted_val', 0)) for it in self.session_scans if it.get('ok')),
+                Decimal('0'),
+            )
+
+        cooldowns = getattr(self, '_card_cooldowns', {})
+        dup_alerts = getattr(self, '_dup_alert_times', {})
+        dup_alerts[card_code] = now
+        self._dup_alert_times = dup_alerts
 
         if ok:
+            cooldowns[card_code] = now + cooldown_sec
+            self._card_cooldowns = cooldowns
             self._flash_scan_frame(True)
             if self.scanner_sound_enabled:
                 self.play_sound('success')
@@ -6614,32 +6744,46 @@ class ParcProMobileApp(MDApp):
             h_txt = f' • {holder}' if holder else ''
             entry = {
                 'ok': True,
+                'ts': now,
                 'time': now_str,
                 'code': card_code,
                 'amount': f'-{FinancialEngine.format_da(ded)}',
+                'deducted_val': str(ded),
                 'msg': f'Solde : {FinancialEngine.format_da(bal_after)}{h_txt}',
+                'park': self.park_name,
+                'user': self.current_user_name,
+                'scope': cur_scope,
             }
             self.notify(f'Validé : -{FinancialEngine.format_da(ded)} • Solde : {FinancialEngine.format_da(bal_after)}', 'success')
         else:
+            cooldowns[card_code] = now + 3.0
+            self._card_cooldowns = cooldowns
             self._flash_scan_frame(False)
             if self.scanner_sound_enabled:
                 self.play_sound('error')
             err_msg = ServerProtocol.translate_server_error_fr(res.get('message', 'Opération refusée.'))
             entry = {
                 'ok': False,
+                'ts': now,
                 'time': now_str,
                 'code': card_code,
                 'amount': 'Refusé',
+                'deducted_val': '0',
                 'msg': err_msg,
+                'park': self.park_name,
+                'user': self.current_user_name,
+                'scope': cur_scope,
             }
             self.notify(f'Refusé ({card_code}) : {err_msg}', 'error')
 
         self.session_scans.insert(0, entry)
+        self._save_scanner_history()
         self._prepend_session_scan_card(entry)
 
-    def _prepend_session_scan_card(self, it: dict):
-        self.lbl_scan_count.text = f'Passages : {len(self.session_scans)}'
-        self.lbl_scan_total.text = f'Total déduit : {FinancialEngine.format_da(self.session_deducted_total)}'
+    def _prepend_session_scan_card(self, it: dict, update_totals: bool = True):
+        if update_totals:
+            self.lbl_scan_count.text = f'Passages : {len(self.session_scans)}'
+            self.lbl_scan_total.text = f'Total déduit : {FinancialEngine.format_da(self.session_deducted_total)}'
 
         is_ok = it['ok']
         card = MDCard(
@@ -6720,7 +6864,7 @@ class ParcProMobileApp(MDApp):
         card.add_widget(pill)
 
         self.scan_list_widget.add_widget(card, index=len(self.scan_list_widget.children))
-        while len(self.scan_list_widget.children) > 30:
+        while len(self.scan_list_widget.children) > 300:
             self.scan_list_widget.remove_widget(self.scan_list_widget.children[0])
 
     def open_deduction_settings_dialog(self, instance=None, reopen_ip_settings: bool = False):
