@@ -4875,6 +4875,35 @@ class ParcProMobileApp(MDApp):
         screen.md_bg_color = (0.91, 0.94, 0.98, 1)
         layout = MDBoxLayout(orientation='vertical')
 
+        def _bind_auto_fit(lbl, base_sp: float, min_sp: float, align: str = 'left'):
+            lbl.halign = align
+            lbl.valign = 'middle'
+            lbl.max_lines = 1
+            lbl.shorten_from = 'right'
+
+            def _fit(*_):
+                w = float(lbl.width or 0)
+                h = float(lbl.height or 0)
+                if w <= 2:
+                    return
+                max_w = max(dp(10), w - dp(2))
+                cur_sp = base_sp
+                lbl.shorten = False
+                lbl.text_size = (None, None)
+                lbl.font_size = f'{cur_sp}sp'
+                lbl.texture_update()
+                nat_w = float(lbl.texture_size[0] or 0)
+                while nat_w > max_w and cur_sp > min_sp:
+                    cur_sp = max(min_sp, cur_sp - 0.5)
+                    lbl.font_size = f'{cur_sp}sp'
+                    lbl.texture_update()
+                    nat_w = float(lbl.texture_size[0] or 0)
+                lbl.shorten = nat_w > max_w
+                lbl.text_size = (max_w, h if h > 0 else None)
+
+            lbl.bind(width=_fit, height=_fit, text=_fit)
+            Clock.schedule_once(_fit, 0)
+
         toolbar = MDCard(
             orientation='vertical',
             size_hint=(1, None),
@@ -4932,9 +4961,11 @@ class ParcProMobileApp(MDApp):
         self.hero_caisse_card.add_widget(h_top)
 
         self.lbl_st_caisse = MDLabel(text=f'0 {CURRENCY_SYM}', font_style='H5', font_size='26sp', bold=True, halign='center', theme_text_color='Custom', text_color=(0.03, 0.50, 0.18, 1), size_hint_y=None, height=dp(36))
+        _bind_auto_fit(self.lbl_st_caisse, 26.0, 14.0, align='center')
         self.hero_caisse_card.add_widget(self.lbl_st_caisse)
 
         self.lbl_st_recharges_sub = MDLabel(text=f'Recharges : 0 {CURRENCY_SYM}', font_name='ArabicFont', font_size='12sp', bold=True, halign='center', theme_text_color='Custom', text_color=(0.04, 0.44, 0.17, 0.85), size_hint_y=None, height=dp(18))
+        _bind_auto_fit(self.lbl_st_recharges_sub, 12.0, 8.5, align='center')
         self.hero_caisse_card.add_widget(self.lbl_st_recharges_sub)
         body.add_widget(self.hero_caisse_card)
 
@@ -4965,7 +4996,7 @@ class ParcProMobileApp(MDApp):
                 valign='middle',
                 max_lines=1,
             )
-            t_lbl.bind(width=lambda inst, w: setattr(inst, 'text_size', (max(1, w), None)))
+            _bind_auto_fit(t_lbl, 12.5, 8.0, align='left')
             top.add_widget(t_lbl)
             val = MDLabel(
                 text='0',
@@ -4978,7 +5009,7 @@ class ParcProMobileApp(MDApp):
                 text_color=col,
                 max_lines=1,
             )
-            val.bind(width=lambda inst, w: setattr(inst, 'text_size', (max(1, w), None)))
+            _bind_auto_fit(val, 16.5, 10.0, align='center')
             setattr(self, attr, val)
             c.add_widget(top)
             c.add_widget(val)
