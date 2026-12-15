@@ -6651,6 +6651,16 @@ class ParcProMobileApp(MDApp):
     def open_scanner_screen(self, auto_start: bool = True):
         if not self.is_seller_mode:
             return
+        try:
+            if self.store and self.store.exists('scanner_config'):
+                saved_zoom = float(self.store.get('scanner_config').get('zoom', 1.5))
+            else:
+                saved_zoom = 1.5
+            if not math.isfinite(saved_zoom) or saved_zoom < 1.0:
+                saved_zoom = 1.5
+            self._current_zoom = saved_zoom
+        except Exception:
+            self._current_zoom = 1.5
         self._refresh_deduct_banner()
         self._sync_scanner_sound_ui()
         self._sync_scanner_control_buttons()
@@ -6682,12 +6692,22 @@ class ParcProMobileApp(MDApp):
         self._scanner_active = True
 
         try:
-            saved_zoom = float(self.store.get('scanner_config').get('zoom', 1.0)) if self.store.exists('scanner_config') else 1.0
+            if self.store and self.store.exists('scanner_config'):
+                scan_cfg = self.store.get('scanner_config')
+                if 'zoom' in scan_cfg:
+                    saved_zoom = float(scan_cfg.get('zoom', 1.5))
+                else:
+                    saved_zoom = 1.5
+                    self.store.put('scanner_config', zoom=1.5)
+            else:
+                saved_zoom = 1.5
+                if self.store:
+                    self.store.put('scanner_config', zoom=1.5)
             if not math.isfinite(saved_zoom) or saved_zoom < 1.0:
-                saved_zoom = 1.0
+                saved_zoom = 1.5
             self._current_zoom = saved_zoom
         except Exception:
-            self._current_zoom = 1.0
+            self._current_zoom = 1.5
         self._zoom_initialized = False
         self._zoom_ratios = []
         self._torch_active = False
@@ -7354,62 +7374,293 @@ class ParcProMobileApp(MDApp):
         cur_bal = FinancialEngine.to_decimal(card.get('balance', 0))
         holder = str(card.get('holder_name') or 'Sans titulaire')
 
-        content = MDBoxLayout(orientation='vertical', size_hint_y=None, adaptive_height=True, spacing=dp(10), padding=[0, dp(2), 0, 0])
+        panel_h = min(dp(680), Window.height * 0.88)
+        content = MDBoxLayout(
+            orientation='vertical',
+            size_hint_y=None,
+            height=panel_h,
+            spacing=dp(8),
+            padding=[0, dp(2), 0, 0],
+        )
 
-        hdr_card = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(58), radius=[14], elevation=0, md_bg_color=(0.94, 0.97, 1, 1), line_color=(0.76, 0.86, 0.97, 1), line_width=1, padding=[dp(12), 0], spacing=dp(10))
-        hdr_card.add_widget(self._ui_icon_pill('ferris-wheel', (1, 1, 1, 0.95), (0.05, 0.32, 0.76, 1), size_dp=38, radius=11, icon_size='20sp'))
-        h_box = MDBoxLayout(orientation='vertical', pos_hint={'center_y': 0.5}, spacing=dp(2))
-        h_box.add_widget(self._ui_wrap_label(f'Carte : {card_code}', font_style='Subtitle2', bold=True, theme_color='Primary', min_h=20))
-        h_box.add_widget(self._ui_wrap_label(f'{holder} • {self.attraction_name}', font_style='Caption', theme_color='Secondary', min_h=16))
+        hdr_card = MDCard(
+            orientation='horizontal',
+            size_hint=(1, None),
+            height=dp(54),
+            radius=[14],
+            elevation=0,
+            md_bg_color=(0.94, 0.97, 1, 1),
+            line_color=(0.76, 0.86, 0.97, 1),
+            line_width=1,
+            padding=[dp(10), 0],
+            spacing=dp(10),
+        )
+        hdr_card.add_widget(self._ui_icon_pill('ferris-wheel', (1, 1, 1, 0.95), (0.05, 0.32, 0.76, 1), size_dp=36, radius=10, icon_size='19sp'))
+        h_box = MDBoxLayout(orientation='vertical', pos_hint={'center_y': 0.5}, spacing=dp(1))
+        h_box.add_widget(self._ui_wrap_label(f'Carte : {card_code}', font_style='Subtitle2', bold=True, theme_color='Primary', min_h=18, font_size='13.5sp'))
+        h_box.add_widget(self._ui_wrap_label(f'{holder} • {self.attraction_name}', font_style='Caption', theme_color='Secondary', min_h=15, font_size='11.5sp'))
         hdr_card.add_widget(h_box)
         content.add_widget(hdr_card)
 
-        bal_pill = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(40), radius=[10], elevation=0, md_bg_color=(0.90, 0.98, 0.92, 1), line_color=(0.04, 0.58, 0.22, 0.30), line_width=1, padding=[dp(12), 0])
-        bal_pill.add_widget(MDLabel(text='Solde disponible :', font_name='ArabicFont', font_size='12.5sp', bold=True, theme_text_color='Custom', text_color=(0.04, 0.44, 0.17, 1), halign='left', valign='middle', size_hint_x=0.52))
+        bal_pill = MDCard(
+            orientation='horizontal',
+            size_hint=(1, None),
+            height=dp(38),
+            radius=[10],
+            elevation=0,
+            md_bg_color=(0.90, 0.98, 0.92, 1),
+            line_color=(0.04, 0.58, 0.22, 0.30),
+            line_width=1,
+            padding=[dp(12), 0],
+        )
+        bal_pill.add_widget(MDLabel(text='Solde disponible :', font_name='ArabicFont', font_size='12sp', bold=True, theme_text_color='Custom', text_color=(0.04, 0.44, 0.17, 1), halign='left', valign='middle', size_hint_x=0.52))
         bal_pill.add_widget(MDLabel(text=FinancialEngine.format_da(cur_bal), font_name='ArabicFont', font_size='14.5sp', bold=True, theme_text_color='Custom', text_color=(0.03, 0.50, 0.18, 1), halign='right', valign='middle', size_hint_x=0.48))
         content.add_widget(bal_pill)
 
-        cfg_card = self._ui_section_card((0.96, 0.98, 1, 1), (0.09, 0.44, 0.84, 0.32), 'cash-minus', 'Montant du service à déduire', icon_color=(0.09, 0.44, 0.84, 1))
-        amt_tf = MDTextField(text='', hint_text=f'Montant à déduire ({CURRENCY_SYM}) *', input_type='number', icon_right='cash-minus')
-        amt_tf.input_filter = lambda sub, undo: self._amount_input_filter(amt_tf, sub, undo, allow_decimal=True)
-        cfg_card.add_widget(amt_tf)
+        display_card = MDCard(
+            orientation='vertical',
+            size_hint=(1, None),
+            height=dp(88),
+            radius=[14],
+            elevation=0,
+            md_bg_color=(0.97, 0.99, 1, 1),
+            line_color=(0.09, 0.44, 0.84, 0.45),
+            line_width=1.4,
+            padding=[dp(12), dp(6), dp(8), dp(6)],
+            spacing=dp(4),
+        )
+        disp_top = MDBoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(46), spacing=dp(8))
+        lbl_title_amt = MDLabel(
+            text='Montant :',
+            font_name='ArabicFont',
+            font_size='12sp',
+            bold=True,
+            theme_text_color='Secondary',
+            halign='left',
+            valign='middle',
+            size_hint_x=None,
+            width=dp(68),
+        )
+        lbl_amt_display = MDLabel(
+            text=f'0 {CURRENCY_SYM}',
+            font_name='ArabicFont',
+            font_size='25sp',
+            bold=True,
+            theme_text_color='Custom',
+            text_color=(0.55, 0.60, 0.68, 1),
+            halign='right',
+            valign='middle',
+            max_lines=1,
+            size_hint_x=1,
+        )
 
-        chips = MDBoxLayout(orientation='horizontal', spacing=dp(6), size_hint=(1, None), height=dp(36))
-        for val in (50, 100, 200, 500, 1000):
-            chips.add_widget(self._ui_card_btn(str(val), (0.90, 0.95, 1, 1), text_color=(0.09, 0.44, 0.84, 1), height=36, radius=9, font_size='12sp', on_release=lambda x, v=val: setattr(amt_tf, 'text', str(v))))
-        cfg_card.add_widget(chips)
+        def _fit_amt_display(*_):
+            w = float(lbl_amt_display.width or 0)
+            if w <= 2:
+                return
+            cur_sp, min_sp = 25.0, 15.0
+            lbl_amt_display.shorten = False
+            lbl_amt_display.text_size = (None, None)
+            lbl_amt_display.font_size = f'{cur_sp}sp'
+            lbl_amt_display.texture_update()
+            while float(lbl_amt_display.texture_size[0] or 0) > w and cur_sp > min_sp:
+                cur_sp = max(min_sp, cur_sp - 1.0)
+                lbl_amt_display.font_size = f'{cur_sp}sp'
+                lbl_amt_display.texture_update()
+            lbl_amt_display.text_size = (w, dp(46))
 
-        preview_lbl = MDLabel(text='Saisissez le montant à déduire', font_name='ArabicFont', font_size='12sp', bold=True, halign='center', valign='middle', size_hint_y=None, height=dp(26), theme_text_color='Custom', text_color=(0.35, 0.40, 0.48, 1), max_lines=2)
+        lbl_amt_display.bind(width=_fit_amt_display, text=_fit_amt_display)
+
+        btn_clear_amt = self._ui_icon_pill(
+            'close-circle-outline',
+            (1, 0.93, 0.93, 1),
+            (0.82, 0.14, 0.14, 1),
+            size_dp=36,
+            radius=10,
+            icon_size='19sp',
+            clickable=True,
+        )
+        disp_top.add_widget(lbl_title_amt)
+        disp_top.add_widget(lbl_amt_display)
+        disp_top.add_widget(btn_clear_amt)
+        display_card.add_widget(disp_top)
+        display_card.add_widget(MDSeparator(height=dp(1), color=(0.09, 0.44, 0.84, 0.15)))
+
+        preview_lbl = MDLabel(
+            text='Saisissez le montant à déduire',
+            font_name='ArabicFont',
+            font_size='12sp',
+            bold=True,
+            halign='center',
+            valign='middle',
+            size_hint_y=1,
+            theme_text_color='Custom',
+            text_color=(0.35, 0.40, 0.48, 1),
+            max_lines=1,
+            shorten=True,
+        )
         preview_lbl.bind(width=lambda inst, w: setattr(inst, 'text_size', (max(1, w), None)))
-        cfg_card.add_widget(preview_lbl)
-        content.add_widget(cfg_card)
+        display_card.add_widget(preview_lbl)
+        content.add_widget(display_card)
 
-        state = {'submitted': False}
+        state = {'submitted': False, 'raw': ''}
         dlg_ref = {'dlg': None}
 
-        def _update_preview(*_):
-            raw = (amt_tf.text or '').strip().rstrip('.')
-            amt = FinancialEngine.to_decimal(raw) if raw else Decimal('0')
-            if amt <= 0:
+        def _refresh_display():
+            raw = state['raw']
+            if not raw:
+                lbl_amt_display.text = f'0 {CURRENCY_SYM}'
+                lbl_amt_display.text_color = (0.55, 0.60, 0.68, 1)
+                display_card.line_color = (0.09, 0.44, 0.84, 0.45)
+                display_card.md_bg_color = (0.97, 0.99, 1, 1)
                 preview_lbl.text_color = (0.35, 0.40, 0.48, 1)
                 preview_lbl.text = 'Saisissez le montant à déduire'
                 return
+
+            lbl_amt_display.text = f'{raw} {CURRENCY_SYM}'
+            clean_num = raw.rstrip('.')
+            amt = FinancialEngine.to_decimal(clean_num) if clean_num else Decimal('0')
+            if amt <= 0:
+                lbl_amt_display.text_color = (0.09, 0.44, 0.84, 1)
+                display_card.line_color = (0.09, 0.44, 0.84, 0.55)
+                display_card.md_bg_color = (0.97, 0.99, 1, 1)
+                preview_lbl.text_color = (0.35, 0.40, 0.48, 1)
+                preview_lbl.text = 'Montant en cours de saisie...'
+                return
             if amt > MAX_SINGLE_OP_AMOUNT:
+                lbl_amt_display.text_color = (0.82, 0.14, 0.14, 1)
+                display_card.line_color = (0.82, 0.14, 0.14, 0.70)
+                display_card.md_bg_color = (1, 0.95, 0.95, 1)
                 preview_lbl.text_color = (0.82, 0.14, 0.14, 1)
                 preview_lbl.text = f'Max autorisé : {FinancialEngine.format_da(MAX_SINGLE_OP_AMOUNT)}'
                 return
             nb = cur_bal - amt
             if nb < 0:
+                lbl_amt_display.text_color = (0.82, 0.14, 0.14, 1)
+                display_card.line_color = (0.82, 0.14, 0.14, 0.70)
+                display_card.md_bg_color = (1, 0.95, 0.95, 1)
                 preview_lbl.text_color = (0.82, 0.14, 0.14, 1)
                 preview_lbl.text = f'Solde insuffisant (Max : {FinancialEngine.format_da(cur_bal)})'
             elif amt > HIGH_AMOUNT_WARNING_LIMIT:
+                lbl_amt_display.text_color = (0.85, 0.42, 0.0, 1)
+                display_card.line_color = (0.85, 0.42, 0.0, 0.70)
+                display_card.md_bg_color = (1, 0.97, 0.92, 1)
                 preview_lbl.text_color = (0.85, 0.42, 0.0, 1)
                 preview_lbl.text = f'(!) > 1 000 DA  •  Nouveau solde : {FinancialEngine.format_da(nb)}'
             else:
+                lbl_amt_display.text_color = (0.04, 0.50, 0.20, 1)
+                display_card.line_color = (0.04, 0.58, 0.22, 0.65)
+                display_card.md_bg_color = (0.94, 0.99, 0.95, 1)
                 preview_lbl.text_color = (0.04, 0.54, 0.20, 1)
                 preview_lbl.text = f'Nouveau solde : {FinancialEngine.format_da(nb)}'
 
-        amt_tf.bind(text=_update_preview)
+        def _set_raw(val_str: str):
+            state['raw'] = str(val_str or '')
+            _refresh_display()
+
+        def _on_key_press(k: str):
+            cur = state['raw']
+            if k == 'CLEAR':
+                state['raw'] = ''
+                _refresh_display()
+                return
+            if k == 'BKSP':
+                state['raw'] = cur[:-1]
+                _refresh_display()
+                return
+            if k == '.':
+                if '.' in cur:
+                    return
+                candidate = '0.' if not cur else (cur + '.')
+            else:
+                candidate = k if cur == '0' else (cur + k)
+            if re.fullmatch(r'(?:0(?:\.\d{0,2})?|[1-9]\d{0,4}(?:\.\d{0,2})?)', candidate) is None:
+                return
+            state['raw'] = candidate
+            _refresh_display()
+
+        btn_clear_amt.bind(on_release=lambda *a: _on_key_press('CLEAR'))
+
+        chips = MDBoxLayout(orientation='horizontal', spacing=dp(6), size_hint=(1, None), height=dp(36))
+        for val in (50, 100, 200, 500, 1000):
+            chips.add_widget(
+                self._ui_card_btn(
+                    str(val),
+                    (0.90, 0.95, 1, 1),
+                    text_color=(0.09, 0.44, 0.84, 1),
+                    height=36,
+                    radius=9,
+                    font_size='12.5sp',
+                    border_color=(0.76, 0.86, 0.97, 1),
+                    on_release=lambda x, v=val: _set_raw(str(v)),
+                )
+            )
+        content.add_widget(chips)
+
+        keypad_card = MDCard(
+            orientation='vertical',
+            size_hint=(1, 1),
+            radius=[14],
+            elevation=0,
+            md_bg_color=(0.94, 0.96, 0.99, 1),
+            line_color=(0.82, 0.88, 0.96, 1),
+            line_width=1,
+            padding=dp(6),
+        )
+        keypad_grid = MDGridLayout(cols=3, spacing=dp(6), size_hint=(1, 1))
+
+        def _make_pad_key(key_code: str):
+            is_bksp = key_code == 'BKSP'
+            is_dot = key_code == '.'
+            bg_c = (1, 0.93, 0.93, 1) if is_bksp else ((0.91, 0.95, 1, 1) if is_dot else (1, 1, 1, 1))
+            bd_c = (0.94, 0.76, 0.76, 1) if is_bksp else ((0.76, 0.85, 0.97, 1) if is_dot else (0.84, 0.88, 0.94, 1))
+            fg_c = (0.82, 0.14, 0.14, 1) if is_bksp else ((0.09, 0.44, 0.84, 1) if is_dot else (0.08, 0.14, 0.26, 1))
+            key_card = MDCard(
+                size_hint=(1, 1),
+                radius=[11],
+                elevation=0,
+                md_bg_color=bg_c,
+                line_color=bd_c,
+                line_width=1,
+                ripple_behavior=True,
+                on_release=lambda x, kc=key_code: _on_key_press(kc),
+            )
+            if is_bksp:
+                fl = MDFloatLayout()
+                fl.add_widget(
+                    MDIcon(
+                        icon='backspace-outline',
+                        theme_text_color='Custom',
+                        text_color=fg_c,
+                        font_size='22sp',
+                        size_hint=(None, None),
+                        size=(dp(26), dp(26)),
+                        halign='center',
+                        valign='middle',
+                        pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                    )
+                )
+                key_card.add_widget(fl)
+            else:
+                key_card.add_widget(
+                    MDLabel(
+                        text=key_code,
+                        font_name='ArabicFont',
+                        font_size='21sp',
+                        bold=True,
+                        theme_text_color='Custom',
+                        text_color=fg_c,
+                        halign='center',
+                        valign='middle',
+                    )
+                )
+            return key_card
+
+        for k_code in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'BKSP'):
+            keypad_grid.add_widget(_make_pad_key(k_code))
+
+        keypad_card.add_widget(keypad_grid)
+        content.add_widget(keypad_card)
 
         def _commit_deduct(amt_dec: Decimal):
             state['submitted'] = True
@@ -7420,24 +7671,24 @@ class ParcProMobileApp(MDApp):
             self._execute_card_deduction(card_code, custom_amount=amt_payload)
 
         def _submit(*_):
-            raw = (amt_tf.text or '').strip()
+            raw = (state['raw'] or '').strip()
             if not raw:
-                amt_tf.error = True
+                display_card.line_color = (0.82, 0.14, 0.14, 0.8)
                 self.notify('Veuillez saisir un montant.', 'error')
                 return
             if re.fullmatch(r'(?:0(?:\.\d{1,2})?|[1-9]\d{0,4}(?:\.\d{1,2})?)', raw) is None:
-                amt_tf.error = True
+                display_card.line_color = (0.82, 0.14, 0.14, 0.8)
                 self.notify('Montant invalide (ex : 100, 250, 500).', 'error')
                 return
 
             amt_dec = FinancialEngine.to_decimal(raw).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
             if amt_dec <= 0:
-                amt_tf.error = True
+                display_card.line_color = (0.82, 0.14, 0.14, 0.8)
                 self.notify('Le montant doit être supérieur à 0 DA.', 'error')
                 return
 
             if amt_dec > MAX_SINGLE_OP_AMOUNT:
-                amt_tf.error = True
+                display_card.line_color = (0.82, 0.14, 0.14, 0.8)
                 if self.scanner_sound_enabled:
                     self.play_sound('error')
                 self._ui_info_dialog(
@@ -7448,7 +7699,7 @@ class ParcProMobileApp(MDApp):
                 return
 
             if amt_dec > cur_bal:
-                amt_tf.error = True
+                display_card.line_color = (0.82, 0.14, 0.14, 0.8)
                 if self.scanner_sound_enabled:
                     self.play_sound('error')
                 self._ui_info_dialog(
@@ -7492,18 +7743,17 @@ class ParcProMobileApp(MDApp):
                 self._is_processing_scan = False
                 self._card_cooldowns[card_code] = time.time() + 2.0
 
-        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(46))
-        btns.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.40, height=46, on_release=_on_cancel))
-        btns.add_widget(self._ui_card_btn('DÉDUIRE', (0.04, 0.62, 0.25, 1), icon='check-circle-outline', size_hint_x=0.60, height=46, elevation=1, on_release=_submit))
+        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(48))
+        btns.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.40, height=48, on_release=_on_cancel))
+        btns.add_widget(self._ui_card_btn('DÉDUIRE', (0.04, 0.62, 0.25, 1), icon='check-circle-outline', size_hint_x=0.60, height=48, elevation=1, on_release=_submit))
         content.add_widget(btns)
 
-        dlg = MDDialog(title='', type='custom', content_cls=content, size_hint=(0.94, None), radius=[18, 18, 18, 18], buttons=[])
+        dlg = MDDialog(title='', type='custom', content_cls=content, size_hint=(0.96, None), radius=[20, 20, 20, 20], buttons=[])
         dlg_ref['dlg'] = dlg
         dlg.bind(on_dismiss=_on_dismiss)
         self._var_deduct_dialog = dlg
-        self._fit_dialog(dlg, top_pad=12, side_pad=14, bottom_pad=12, spacer_top=0)
+        self._fit_dialog(dlg, top_pad=10, side_pad=12, bottom_pad=10, spacer_top=0)
         dlg.open()
-        Clock.schedule_once(lambda dt: setattr(amt_tf, 'focus', True), 0.22)
 
     def _execute_card_deduction(self, card_code: str, custom_amount=None):
         self._is_processing_scan = True
