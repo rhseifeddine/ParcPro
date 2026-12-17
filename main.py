@@ -176,7 +176,7 @@ def _get_telegram_credentials() -> tuple:
 
 APP_NAME = 'ParcPro Mobile'
 SERVER_APP_NAME = 'ParcPro'
-APP_VERSION = '8.1.0'
+APP_VERSION = '8.1.0.1'
 DEVELOPER_NAME = 'R.SEIFEDDINE'
 COPYRIGHT_YEAR = '2027'
 API_PORT = 5000
@@ -187,6 +187,7 @@ ROLE_ADMIN_ALIASES = ('Administrateur', 'Gérant', 'Admin', 'Manager', 'Administ
 LAZY_BATCH_SIZE = 30
 
 OP_RECHARGE = 'RECHARGE'
+OP_REFUND = 'REFUND'
 OP_DEDUCT = 'DEDUCT'
 OP_REMOVE = 'REMOVE'
 OP_ADJUST = 'ADJUST'
@@ -197,6 +198,12 @@ OP_VISUALS = {
         'icon': 'plus-circle-outline',
         'color': (0.04, 0.58, 0.22, 1),
         'bg': (0.93, 0.99, 0.94, 1),
+    },
+    OP_REFUND: {
+        'label': 'Remboursement',
+        'icon': 'cash-refund',
+        'color': (0.82, 0.14, 0.14, 1),
+        'bg': (1.0, 0.94, 0.94, 1),
     },
     OP_DEDUCT: {
         'label': 'Consommation',
@@ -1258,6 +1265,7 @@ class SmartTextField(MDTextField):
 
 
 class _SmoothRecycleView(RecycleView):
+    _pagination_attrs = None
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -1279,6 +1287,21 @@ class _SmoothRecycleView(RecycleView):
             self.effect_y.friction = 0.08
             if hasattr(self.effect_y, 'min_velocity'):
                 self.effect_y.min_velocity = dp(8)
+
+    def on_scroll_y(self, instance, value):
+        if getattr(self, '_restoring_scroll', False) or not self._pagination_attrs:
+            return
+        app = MDApp.get_running_app()
+        if not app:
+            return
+        loading_attr, offset_attr, src_attr, loader_name = self._pagination_attrs
+        if value <= 0.15 and not self.loading_lock and len(self.data) >= 15:
+            if (
+                not getattr(app, loading_attr, False)
+                and getattr(app, offset_attr, 0) < len(getattr(app, src_attr, []))
+            ):
+                self.loading_lock = True
+                getattr(app, loader_name)(reset=False)
 
     def on_scroll_move(self, touch):
         res = super().on_scroll_move(touch)
@@ -1327,20 +1350,7 @@ class CardRecycleItem(RecycleDataViewBehavior, MDCard):
 
 
 class CardRecycleView(_SmoothRecycleView):
-
-    def on_scroll_y(self, instance, value):
-        if getattr(self, '_restoring_scroll', False):
-            return
-        app = MDApp.get_running_app()
-        if not app:
-            return
-        if value <= 0.15 and not self.loading_lock and len(self.data) >= 15:
-            if (
-                not getattr(app, '_is_loading_more_cards', False)
-                and getattr(app, '_cards_page_offset', 0) < len(getattr(app, '_cards_rv_source', []))
-            ):
-                self.loading_lock = True
-                app._load_more_cards(reset=False)
+    _pagination_attrs = ('_is_loading_more_cards', '_cards_page_offset', '_cards_rv_source', '_load_more_cards')
 
 
 class TxRecycleItem(RecycleDataViewBehavior, MDCard):
@@ -1367,20 +1377,7 @@ class TxRecycleItem(RecycleDataViewBehavior, MDCard):
 
 
 class TxRecycleView(_SmoothRecycleView):
-
-    def on_scroll_y(self, instance, value):
-        if getattr(self, '_restoring_scroll', False):
-            return
-        app = MDApp.get_running_app()
-        if not app:
-            return
-        if value <= 0.15 and not self.loading_lock and len(self.data) >= 15:
-            if (
-                not getattr(app, '_is_loading_more_tx', False)
-                and getattr(app, '_tx_page_offset', 0) < len(getattr(app, '_tx_rv_source', []))
-            ):
-                self.loading_lock = True
-                app._load_more_tx(reset=False)
+    _pagination_attrs = ('_is_loading_more_tx', '_tx_page_offset', '_tx_rv_source', '_load_more_tx')
 
 
 # ===================== 7. APPLICATION PRINCIPALE (ParcProMobileApp) =====================================
@@ -4796,6 +4793,34 @@ class ParcProMobileApp(MDApp):
         self.filter_dialog.open()
         Clock.schedule_once(lambda dt: setattr(scroll, 'scroll_y', 1.0), 0.05)
 
+    def _read_android_uri_bytes(self, uri, act=None, max_bytes: int = 2 * 1024 * 1024):
+        if platform != 'android' or uri is None:
+            return None
+        target_act = act if act is not None else (PythonActivity.mActivity if PythonActivity is not None else None)
+        if target_act is None:
+            return None
+        resolver = target_act.getContentResolver()
+        stream = resolver.openInputStream(uri)
+        if stream is None:
+            return None
+        chunks = bytearray()
+        buf = bytearray(16384)
+        try:
+            while True:
+                n = stream.read(buf)
+                if n == -1:
+                    break
+                if n > 0:
+                    chunks.extend(buf[:n])
+                    if len(chunks) > max_bytes:
+                        break
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+        return bytes(chunks)
+
     def _select_backup_item_for_restore(self, item: dict, from_login: bool = False):
         if getattr(self, 'filter_dialog', None):
             try:
@@ -4816,27 +4841,8 @@ class ParcProMobileApp(MDApp):
                         return
                     with open(filepath, 'rb') as fp:
                         raw_bytes = fp.read()
-                elif uri is not None and platform == 'android' and PythonActivity is not None:
-                    resolver = PythonActivity.mActivity.getContentResolver()
-                    stream = resolver.openInputStream(uri)
-                    if stream is not None:
-                        chunks = bytearray()
-                        buf = bytearray(16384)
-                        try:
-                            while True:
-                                n = stream.read(buf)
-                                if n == -1:
-                                    break
-                                if n > 0:
-                                    chunks.extend(buf[:n])
-                                    if len(chunks) > 2 * 1024 * 1024:
-                                        break
-                        finally:
-                            try:
-                                stream.close()
-                            except Exception:
-                                pass
-                        raw_bytes = bytes(chunks)
+                elif uri is not None:
+                    raw_bytes = self._read_android_uri_bytes(uri)
                 if not raw_bytes:
                     Clock.schedule_once(lambda dt: self.notify('Fichier introuvable.', 'error'), 0)
                     return
@@ -5056,28 +5062,10 @@ class ParcProMobileApp(MDApp):
 
                     def _worker():
                         try:
-                            resolver = act.getContentResolver()
-                            stream = resolver.openInputStream(uri)
-                            if stream is None:
+                            raw_bytes = self._read_android_uri_bytes(uri, act=act)
+                            if raw_bytes is None:
                                 Clock.schedule_once(lambda dt: self.notify('Impossible de lire le fichier.', 'error'), 0)
                                 return
-                            chunks = bytearray()
-                            buf = bytearray(16384)
-                            try:
-                                while True:
-                                    n = stream.read(buf)
-                                    if n == -1:
-                                        break
-                                    if n > 0:
-                                        chunks.extend(buf[:n])
-                                        if len(chunks) > 2 * 1024 * 1024:
-                                            break
-                            finally:
-                                try:
-                                    stream.close()
-                                except Exception:
-                                    pass
-                            raw_bytes = bytes(chunks)
                             Clock.schedule_once(lambda dt: on_loaded(raw_bytes), 0)
                         except Exception as ex:
                             Clock.schedule_once(lambda dt, e=ex: self.notify(f'Erreur lecture fichier : {e}', 'error'), 0)
@@ -5269,8 +5257,8 @@ class ParcProMobileApp(MDApp):
 
         self.hero_caisse_card = MDCard(
             orientation='vertical',
-            padding=[dp(14), dp(10), dp(14), dp(10)],
-            spacing=dp(6),
+            padding=[dp(14), dp(12), dp(14), dp(12)],
+            spacing=dp(4),
             radius=[16],
             md_bg_color=(0.88, 0.98, 0.91, 1),
             line_color=(0.04, 0.58, 0.22, 0.35),
@@ -5284,52 +5272,9 @@ class ParcProMobileApp(MDApp):
         h_top.add_widget(self._ui_wrap_label('TOTAL EN CAISSE', font_style='Caption', bold=True, theme_color='Custom', text_color=(0.04, 0.44, 0.17, 1), min_h=24, font_size='13sp'))
         self.hero_caisse_card.add_widget(h_top)
 
-        self.lbl_st_caisse = MDLabel(text=f'0 {CURRENCY_SYM}', font_style='H5', font_size='26sp', bold=True, halign='center', theme_text_color='Custom', text_color=(0.03, 0.50, 0.18, 1), size_hint_y=None, height=dp(36))
+        self.lbl_st_caisse = MDLabel(text=f'0 {CURRENCY_SYM}', font_style='H5', font_size='26sp', bold=True, halign='center', theme_text_color='Custom', text_color=(0.03, 0.50, 0.18, 1), size_hint_y=None, height=dp(38))
         _bind_auto_fit(self.lbl_st_caisse, 26.0, 14.0, align='center')
         self.hero_caisse_card.add_widget(self.lbl_st_caisse)
-
-        self.hero_caisse_card.add_widget(MDSeparator(height=dp(1), color=(0.04, 0.58, 0.22, 0.18)))
-
-        self.recharge_sub_bar = MDCard(
-            orientation='horizontal',
-            size_hint=(1, None),
-            height=dp(30),
-            radius=[8],
-            elevation=0,
-            md_bg_color=(1, 1, 1, 0.72),
-            line_color=(0.04, 0.58, 0.22, 0.20),
-            line_width=1,
-            padding=[dp(10), 0, dp(10), 0],
-            spacing=dp(6),
-            pos_hint={'center_y': 0.5},
-        )
-        self.recharge_sub_bar.add_widget(MDBoxLayout())
-        self.recharge_sub_ico = MDIcon(
-            icon='plus-circle-outline',
-            theme_text_color='Custom',
-            text_color=(0.04, 0.52, 0.20, 1),
-            font_size='16sp',
-            size_hint=(None, None),
-            size=(dp(16), dp(16)),
-            pos_hint={'center_y': 0.5},
-        )
-        self.recharge_sub_bar.add_widget(self.recharge_sub_ico)
-        self.lbl_st_recharges_sub = MDLabel(
-            text=f'Recharges : 0 {CURRENCY_SYM}',
-            font_name='ArabicFont',
-            font_size='12sp',
-            bold=True,
-            halign='center',
-            valign='middle',
-            theme_text_color='Custom',
-            text_color=(0.04, 0.44, 0.17, 1),
-            adaptive_width=True,
-            pos_hint={'center_y': 0.5},
-        )
-        self.recharge_sub_bar.add_widget(self.lbl_st_recharges_sub)
-        self.recharge_sub_bar.add_widget(MDBoxLayout())
-        self.hero_caisse_card.add_widget(self.recharge_sub_bar)
-
         body.add_widget(self.hero_caisse_card)
 
         grid = MDGridLayout(cols=2, spacing=dp(10), adaptive_height=True)
@@ -5378,8 +5323,10 @@ class ParcProMobileApp(MDApp):
             c.add_widget(val)
             return c
 
+        grid.add_widget(_kpi('plus-circle-outline', 'Recharges', 'lbl_st_recharged', (0.91, 0.99, 0.93, 1), (0.04, 0.58, 0.22, 1)))
+        grid.add_widget(_kpi('cash-refund', 'Remboursements', 'lbl_st_refunded', (1.0, 0.93, 0.93, 1), (0.82, 0.14, 0.14, 1)))
         grid.add_widget(_kpi('ferris-wheel', 'Consommations', 'lbl_st_deducted', (0.95, 0.92, 1.0, 1), (0.48, 0.14, 0.72, 1)))
-        grid.add_widget(_kpi('database-check', 'Solde Actif', 'lbl_st_circulation', (0.90, 0.98, 0.97, 1), (0.04, 0.56, 0.50, 1)))
+        grid.add_widget(_kpi('database-check', 'Solde Actif', 'lbl_st_circulation', (0.92, 0.96, 1.0, 1), (0.09, 0.44, 0.84, 1)))
         grid.add_widget(_kpi('cash-minus', 'Retraits', 'lbl_st_removed', (1.0, 0.94, 0.94, 1), (0.82, 0.14, 0.14, 1)))
         grid.add_widget(_kpi('credit-card-multiple', 'Cartes', 'lbl_st_cards', (0.93, 0.97, 1.0, 1), (0.09, 0.44, 0.84, 1)))
         grid.add_widget(_kpi('tune-vertical', 'Ajustements', 'lbl_st_adjusted', (1.0, 0.96, 0.90, 1), (0.85, 0.42, 0.0, 1)))
@@ -5456,9 +5403,10 @@ class ParcProMobileApp(MDApp):
         self._last_rendered_stats = json.loads(json.dumps(st))
 
         recharged = FinancialEngine.to_decimal(st.get('total_recharged', 0))
+        refunded = FinancialEngine.to_decimal(st.get('total_refunded', 0))
         removed = abs(FinancialEngine.to_decimal(st.get('total_removed', 0)))
         adjusted = FinancialEngine.to_decimal(st.get('total_adjusted', 0))
-        total_caisse = recharged - removed + adjusted
+        total_caisse = FinancialEngine.to_decimal(st['total_caisse']) if 'total_caisse' in st else (recharged - removed + adjusted)
 
         is_pos_caisse = total_caisse >= 0
         self.hero_caisse_card.md_bg_color = (0.88, 0.98, 0.91, 1) if is_pos_caisse else (1.0, 0.93, 0.93, 1)
@@ -5466,15 +5414,16 @@ class ParcProMobileApp(MDApp):
         self.lbl_st_caisse.text_color = (0.03, 0.50, 0.18, 1) if is_pos_caisse else (0.82, 0.14, 0.14, 1)
         self.lbl_st_caisse.text = FinancialEngine.format_da(total_caisse)
 
-        if hasattr(self, 'recharge_sub_bar') and self.recharge_sub_bar:
-            self.recharge_sub_bar.line_color = (0.04, 0.58, 0.22, 0.20) if is_pos_caisse else (0.82, 0.14, 0.14, 0.20)
-        self.lbl_st_recharges_sub.text = f'Recharges : {FinancialEngine.format_da(recharged)}'
+        if hasattr(self, 'lbl_st_recharged') and self.lbl_st_recharged:
+            self.lbl_st_recharged.text = FinancialEngine.format_da(recharged)
+        if hasattr(self, 'lbl_st_refunded') and self.lbl_st_refunded:
+            self.lbl_st_refunded.text = FinancialEngine.format_da(refunded)
 
         self.lbl_st_deducted.text = FinancialEngine.format_da(st.get('total_deducted_mobile', 0))
         self.lbl_st_circulation.text = FinancialEngine.format_da(st.get('active_circulation', 0))
         self.lbl_st_removed.text = FinancialEngine.format_da(removed)
         self.lbl_st_cards.text = f"{st.get('cards_with_balance', 0)} / {st.get('total_cards', 0)}"
-        self.lbl_st_adjusted.text = FinancialEngine.format_da(adjusted)
+        self.lbl_st_adjusted.text = f"{'+' if adjusted > 0 else ''}{FinancialEngine.format_da(adjusted)}"
         self.lbl_st_ops.text = str(st.get('operations_count', 0))
 
         self.dash_breakdown_box.clear_widgets()
@@ -5500,8 +5449,17 @@ class ParcProMobileApp(MDApp):
                         left_t = f"{it.get('operator_name', '-')} • {ops_n} {op_word}"
                         right_t = FinancialEngine.format_da(it.get('amount_total', 0))
                     else:
+                        d_rech = FinancialEngine.to_decimal(it.get('recharged', 0))
+                        d_ref = FinancialEngine.to_decimal(it.get('refunded', 0))
+                        d_rem = abs(FinancialEngine.to_decimal(it.get('removed', 0)))
+                        d_adj = FinancialEngine.to_decimal(it.get('adjusted', 0))
+                        d_net = FinancialEngine.to_decimal(it['net_caisse']) if 'net_caisse' in it else (d_rech - d_rem + d_adj)
+                        d_ded = abs(FinancialEngine.to_decimal(it.get('deducted', 0)))
                         left_t = f"{it.get('date', '')} • {ops_n} {op_word}"
-                        right_t = f"+{FinancialEngine.format_amount(it.get('recharged', 0))} / -{FinancialEngine.format_amount(it.get('deducted', 0))} {CURRENCY_SYM}"
+                        if d_ref > 0:
+                            right_t = f"Caisse {FinancialEngine.format_amount(d_net)} • Remb +{FinancialEngine.format_amount(d_ref)} / -{FinancialEngine.format_amount(d_ded)} {CURRENCY_SYM}"
+                        else:
+                            right_t = f"Caisse {FinancialEngine.format_amount(d_net)} / Conso -{FinancialEngine.format_amount(d_ded)} {CURRENCY_SYM}"
 
                     l_lbl = self._ui_wrap_label(
                         left_t,
@@ -5518,7 +5476,7 @@ class ParcProMobileApp(MDApp):
                     r_lbl = MDLabel(
                         text=right_t,
                         font_name='ArabicFont',
-                        font_size='12sp',
+                        font_size='11.5sp',
                         bold=True,
                         theme_text_color='Custom',
                         text_color=color,
@@ -5536,49 +5494,85 @@ class ParcProMobileApp(MDApp):
             return card
 
         self.dash_breakdown_box.add_widget(_build_section('Consommation par Manège', 'ferris-wheel', (0.48, 0.14, 0.72, 1), st.get('by_attraction', []), 'attr'))
-        self.dash_breakdown_box.add_widget(_build_section('Recharges par Opérateur', 'account-cash', (0.04, 0.58, 0.22, 1), st.get('by_operator', []), 'op'))
+        self.dash_breakdown_box.add_widget(_build_section('Encaissements Nets par Opérateur', 'account-cash', (0.04, 0.58, 0.22, 1), st.get('by_operator', []), 'op'))
         self.dash_breakdown_box.add_widget(_build_section('Résumé par Jour', 'calendar-text', (0.09, 0.44, 0.84, 1), st.get('by_day', []), 'day'))
 
-    def _fetch_all_cards_pages(self, search_q: str = '', bal_filter: str = 'all', on_done=None):
+    def _fetch_paginated_api_list(self, endpoint: str, query_params: dict, list_key: str, max_items: int = None, on_done=None, on_error=None):
         base = self.api_base
         if not base:
+            if on_error:
+                Clock.schedule_once(lambda dt: on_error('Serveur non configuré.'), 0)
             return
         headers = ApiClient.build_headers()
-        q_enc = urllib.parse.quote(search_q)
-        bf_enc = urllib.parse.quote(bal_filter)
+        encoded_base = '&'.join(f'{k}={urllib.parse.quote(str(v))}' for k, v in query_params.items() if v is not None)
 
         def _worker():
             sess = ApiClient.get_thread_session()
-            all_cards = []
+            all_items = []
             seen_ids = set()
             offset = 0
             page_limit = 500
+            err_msg = None
             while True:
-                url = f'{base}/api/cards?search={q_enc}&balance_filter={bf_enc}&offset={offset}&limit={page_limit}'
+                if max_items is not None and len(all_items) >= max_items:
+                    break
+                cur_limit = min(page_limit, max_items - len(all_items)) if max_items is not None else page_limit
+                sep = f'{encoded_base}&' if encoded_base else ''
+                url = f'{base}{endpoint}?{sep}offset={offset}&limit={cur_limit}'
                 try:
                     r = sess.get(url, headers=headers, timeout=(2.5, 8.0), verify=False)
                     if r.status_code != 200:
+                        try:
+                            err_msg = ServerProtocol.translate_server_error_fr((r.json() or {}).get('message', ''))
+                        except Exception:
+                            err_msg = 'Erreur de chargement'
                         break
                     res = r.json() if r.content else {}
                     if not isinstance(res, dict) or res.get('status') != 'success':
+                        err_msg = ServerProtocol.translate_server_error_fr(res.get('message', 'Erreur de chargement') if isinstance(res, dict) else 'Erreur de chargement')
                         break
-                    batch = res.get('cards', [])
+                    batch = res.get(list_key, [])
                     if not batch:
                         break
-                    for c in batch:
-                        cid = str(c.get('id', c.get('card_code', '')))
-                        if cid not in seen_ids:
-                            seen_ids.add(cid)
-                            all_cards.append(c)
-                    if len(batch) < page_limit:
+                    for item in batch:
+                        item_id = str(item.get('id', item.get('card_code', len(all_items))))
+                        if item_id not in seen_ids:
+                            seen_ids.add(item_id)
+                            all_items.append(item)
+                    if len(batch) < cur_limit:
                         break
                     offset += len(batch)
-                except Exception:
+                except requests.exceptions.Timeout:
+                    err_msg = 'Délai de connexion dépassé.'
                     break
-            if on_done:
-                Clock.schedule_once(lambda dt: on_done(all_cards), 0)
+                except Exception:
+                    err_msg = 'Serveur inaccessible.'
+                    break
+            if err_msg and not all_items and on_error:
+                Clock.schedule_once(lambda dt, em=err_msg: on_error(em), 0)
+            elif on_done:
+                Clock.schedule_once(lambda dt: on_done(all_items), 0)
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _fetch_all_cards_pages(self, search_q: str = '', bal_filter: str = 'all', on_done=None):
+        self._fetch_paginated_api_list(
+            '/api/cards',
+            {'search': search_q, 'balance_filter': bal_filter},
+            'cards',
+            max_items=None,
+            on_done=on_done,
+        )
+
+    def _fetch_all_transactions_pages(self, start_date: str, end_date: str, op_type: str = 'ALL', search_q: str = '', max_items: int = 1000, on_done=None, on_error=None):
+        self._fetch_paginated_api_list(
+            '/api/transactions',
+            {'start_date': start_date, 'end_date': end_date, 'op_type': op_type, 'search': search_q},
+            'transactions',
+            max_items=max_items,
+            on_done=on_done,
+            on_error=on_error,
+        )
 
     def _prefetch_cards_silent(self):
         if self.is_seller_mode or not self.is_server_reachable:
@@ -5862,17 +5856,32 @@ class ParcProMobileApp(MDApp):
                 dlg_ref['dlg'].dismiss()
             self.open_admin_operation_dialog(card_state, initial_mode=mode_op)
 
-        content.add_widget(
+        row_top_ops = MDBoxLayout(orientation='horizontal', spacing=dp(8), size_hint=(1, None), height=dp(46))
+        row_top_ops.add_widget(
             self._ui_card_btn(
                 'RECHARGER (+)',
                 (0.04, 0.62, 0.25, 1),
                 icon='plus-circle-outline',
+                size_hint_x=0.50,
                 height=46,
-                font_size='14sp',
+                font_size='12.5sp',
                 elevation=1,
                 on_release=lambda *a: _launch_op(OP_RECHARGE),
             )
         )
+        row_top_ops.add_widget(
+            self._ui_card_btn(
+                'REMBOURSER (+)',
+                (0.82, 0.14, 0.14, 1),
+                icon='cash-refund',
+                size_hint_x=0.50,
+                height=46,
+                font_size='12.5sp',
+                elevation=1,
+                on_release=lambda *a: _launch_op(OP_REFUND),
+            )
+        )
+        content.add_widget(row_top_ops)
 
         row_ops = MDBoxLayout(orientation='horizontal', spacing=dp(8), size_hint=(1, None), height=dp(44))
         row_ops.add_widget(
@@ -5882,7 +5891,7 @@ class ParcProMobileApp(MDApp):
                 icon='tune-vertical',
                 size_hint_x=0.50,
                 height=44,
-                font_size='13sp',
+                font_size='12.5sp',
                 elevation=1,
                 on_release=lambda *a: _launch_op(OP_ADJUST),
             )
@@ -5894,7 +5903,7 @@ class ParcProMobileApp(MDApp):
                 icon='cash-minus',
                 size_hint_x=0.50,
                 height=44,
-                font_size='13sp',
+                font_size='12.5sp',
                 elevation=1,
                 on_release=lambda *a: _launch_op(OP_REMOVE),
             )
@@ -5930,7 +5939,7 @@ class ParcProMobileApp(MDApp):
             return
         code = str(card.get('card_code', ''))
         cur_bal = FinancialEngine.to_decimal(card.get('balance', 0))
-        if initial_mode not in (OP_RECHARGE, OP_ADJUST, OP_REMOVE):
+        if initial_mode not in (OP_RECHARGE, OP_REFUND, OP_ADJUST, OP_REMOVE):
             initial_mode = OP_RECHARGE
 
         content = MDBoxLayout(orientation='vertical', size_hint_y=None, adaptive_height=True, spacing=dp(10), padding=[0, dp(2), 0, 0])
@@ -5946,17 +5955,18 @@ class ParcProMobileApp(MDApp):
                 self.radius = [9]
                 self.elevation = 0
                 self.ripple_behavior = True
-                self._lbl = MDLabel(text=self.text, font_name='ArabicFont', bold=True, font_size='12sp', halign='center', valign='middle', max_lines=1, theme_text_color='Custom', text_color=self.text_color)
+                self._lbl = MDLabel(text=self.text, font_name='ArabicFont', bold=True, font_size='11.5sp', halign='center', valign='middle', max_lines=1, theme_text_color='Custom', text_color=self.text_color)
                 self.add_widget(self._lbl)
                 self.bind(text=lambda inst, val: setattr(self._lbl, 'text', val), text_color=lambda inst, val: setattr(self._lbl, 'text_color', val))
 
-        tabs_card = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(42), radius=[12], elevation=0, md_bg_color=(0.94, 0.95, 0.97, 1), line_color=(0.84, 0.87, 0.92, 1), line_width=1, padding=dp(4), spacing=dp(4))
+        tabs_card = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(42), radius=[12], elevation=0, md_bg_color=(0.94, 0.95, 0.97, 1), line_color=(0.84, 0.87, 0.92, 1), line_width=1, padding=dp(4), spacing=dp(3))
         tab_btns = {
             OP_RECHARGE: _OpTabPill(text='Recharger'),
+            OP_REFUND: _OpTabPill(text='Remb.'),
             OP_ADJUST: _OpTabPill(text='Modifier'),
             OP_REMOVE: _OpTabPill(text='Retirer'),
         }
-        for k in (OP_RECHARGE, OP_ADJUST, OP_REMOVE):
+        for k in (OP_RECHARGE, OP_REFUND, OP_ADJUST, OP_REMOVE):
             tabs_card.add_widget(tab_btns[k])
         content.add_widget(tabs_card)
 
@@ -5991,6 +6001,7 @@ class ParcProMobileApp(MDApp):
 
         mode_theme = {
             OP_RECHARGE: {'color': (0.04, 0.58, 0.22, 1), 'bg': (0.93, 0.99, 0.95, 1), 'hint': f'Montant à ajouter ({CURRENCY_SYM}) *'},
+            OP_REFUND: {'color': (0.04, 0.56, 0.50, 1), 'bg': (0.90, 0.98, 0.97, 1), 'hint': f'Montant à rembourser hors caisse ({CURRENCY_SYM}) *'},
             OP_ADJUST: {'color': (0.09, 0.44, 0.84, 1), 'bg': (0.93, 0.96, 1.0, 1), 'hint': f'Nouveau solde exact ({CURRENCY_SYM}) *'},
             OP_REMOVE: {'color': (0.85, 0.42, 0.0, 1), 'bg': (1.0, 0.96, 0.90, 1), 'hint': f'Montant à retirer ({CURRENCY_SYM}) *'},
         }
@@ -6007,6 +6018,9 @@ class ParcProMobileApp(MDApp):
             if m == OP_RECHARGE:
                 preview_lbl.text_color = (0.85, 0.42, 0.0, 1) if amt > HIGH_AMOUNT_WARNING_LIMIT else (0.04, 0.54, 0.20, 1)
                 preview_lbl.text = f'{warn_pfx}Nouveau solde : {FinancialEngine.format_da(cur_bal + amt)}'
+            elif m == OP_REFUND:
+                preview_lbl.text_color = (0.85, 0.42, 0.0, 1) if amt > HIGH_AMOUNT_WARNING_LIMIT else (0.04, 0.56, 0.50, 1)
+                preview_lbl.text = f'{warn_pfx}Remb. hors caisse : +{FinancialEngine.format_da(amt)} -> {FinancialEngine.format_da(cur_bal + amt)}'
             elif m == OP_ADJUST:
                 diff = amt - cur_bal
                 sign_s = '+' if diff > 0 else ''
@@ -6040,11 +6054,11 @@ class ParcProMobileApp(MDApp):
                     amt_tf.text = ''
             elif new_mode == OP_RECHARGE and not amt_tf.text:
                 amt_tf.text = '500'
-            elif new_mode == OP_REMOVE and amt_tf.text == str(int(cur_bal) if cur_bal == cur_bal.to_integral_value() else cur_bal):
+            elif new_mode in (OP_REFUND, OP_REMOVE) and amt_tf.text == str(int(cur_bal) if cur_bal == cur_bal.to_integral_value() else cur_bal):
                 amt_tf.text = ''
             _update_preview()
 
-        for k in (OP_RECHARGE, OP_ADJUST, OP_REMOVE):
+        for k in (OP_RECHARGE, OP_REFUND, OP_ADJUST, OP_REMOVE):
             tab_btns[k].bind(on_release=lambda x, m=k: _select_mode(m))
 
         amt_tf.bind(text=_update_preview)
@@ -6055,11 +6069,13 @@ class ParcProMobileApp(MDApp):
                 dlg_ref['dlg'].dismiss()
             endpoint_map = {
                 OP_RECHARGE: '/api/card/recharge',
+                OP_REFUND: '/api/card/refund',
                 OP_ADJUST: '/api/card/adjust',
                 OP_REMOVE: '/api/card/remove',
             }
             note_map = {
                 OP_RECHARGE: 'Recharge Mobile Admin',
+                OP_REFUND: 'Remboursement Mobile Admin',
                 OP_ADJUST: 'Ajustement Mobile Admin',
                 OP_REMOVE: 'Retrait Mobile Admin',
             }
@@ -6073,9 +6089,14 @@ class ParcProMobileApp(MDApp):
                     self.notify(f'Validé : Nouveau solde {FinancialEngine.format_da(nb)}', 'success')
                     for c_it in self._cards_cache:
                         if str(c_it.get('card_code', '')) == code:
+                            old_bal = FinancialEngine.to_decimal(c_it.get('balance', 0))
                             c_it['balance'] = float(nb)
                             if m == OP_RECHARGE:
                                 c_it['total_recharged'] = float(FinancialEngine.to_decimal(c_it.get('total_recharged', 0)) + amt_dec)
+                            elif m == OP_ADJUST:
+                                diff_b = nb - old_bal
+                                new_tot_rech = max(Decimal('0.00'), FinancialEngine.to_decimal(c_it.get('total_recharged', 0)) + diff_b)
+                                c_it['total_recharged'] = float(new_tot_rech)
                             break
                     if getattr(self, 'cards_dialog', None) and self.cards_dialog.parent and callable(getattr(self.cards_dialog, '_refresh_fn', None)):
                         self.cards_dialog._refresh_fn()
@@ -6102,7 +6123,7 @@ class ParcProMobileApp(MDApp):
             amt_dec = FinancialEngine.to_decimal(raw).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
             m = state['mode']
 
-            if m in (OP_RECHARGE, OP_REMOVE) and amt_dec <= 0:
+            if m in (OP_RECHARGE, OP_REFUND, OP_REMOVE) and amt_dec <= 0:
                 amt_tf.error = True
                 self.notify('Le montant doit être supérieur à 0 DA.', 'error')
                 return
@@ -6162,7 +6183,7 @@ class ParcProMobileApp(MDApp):
             amt = FinancialEngine.to_decimal(tx.get('amount_change', 0))
             sign = '+' if amt > 0 else ''
             attr_or_src = tx.get('attraction_name') or ('Mobile' if tx.get('source') == 'MOBILE' else 'Caisse')
-            op_user = tx.get('operator_name') or tx.get('user_name') or ''
+            op_user = tx.get('created_by') or tx.get('operator_name') or tx.get('user_name') or ''
             meta_parts = [str(tx.get('trans_date', ''))[:16], attr_or_src]
             if op_user and op_user not in meta_parts:
                 meta_parts.append(op_user)
@@ -6316,18 +6337,10 @@ class ParcProMobileApp(MDApp):
             self._tx_gen += 1
             cur_gen = self._tx_gen
             lbl_tx_count.text = 'Chargement...'
-            path = (
-                f'/api/transactions?start_date={self._tx_start_date}&end_date={self._tx_end_date}'
-                f'&op_type={urllib.parse.quote(op_t)}&search={urllib.parse.quote(q)}&limit=1000'
-            )
 
-            def _ok(res):
+            def _ok(items):
                 if cur_gen != self._tx_gen or not dlg_ref['dlg'] or not dlg_ref['dlg'].parent:
                     return
-                if not isinstance(res, dict) or res.get('status') != 'success':
-                    lbl_tx_count.text = 'Erreur de chargement'
-                    return
-                items = res.get('transactions', [])
                 if not q and op_t == 'ALL':
                     self._tx_cache = list(items)
                     if self.cache_store:
@@ -6335,12 +6348,20 @@ class ParcProMobileApp(MDApp):
                 lbl_tx_count.text = f'{len(items)} opération(s)'
                 self._set_tx_rv_source(items)
 
-            def _err(sc, em, d):
+            def _err(em):
                 if cur_gen != self._tx_gen or not dlg_ref['dlg'] or not dlg_ref['dlg'].parent:
                     return
                 lbl_tx_count.text = em
 
-            self._api_request_async('GET', path, on_success=_ok, on_error=_err, timeout=(2.5, 8.0))
+            self._fetch_all_transactions_pages(
+                self._tx_start_date,
+                self._tx_end_date,
+                op_type=op_t,
+                search_q=q,
+                max_items=1000,
+                on_done=_ok,
+                on_error=_err,
+            )
 
         def _apply_tx_period(filter_type: str = 'auj', start_d=None, end_d=None, trigger_fetch: bool = True):
             active_k, s_str, e_str, cal_lbl, period_desc = self._resolve_period_dates(filter_type, start_d, end_d)
@@ -6365,6 +6386,7 @@ class ParcProMobileApp(MDApp):
             options = [
                 {'label': 'Toutes les opérations', 'code': 'ALL', 'icon': 'history', 'color': (0.09, 0.44, 0.84, 1)},
                 {'label': 'Recharges (+)', 'code': OP_RECHARGE, 'icon': OP_VISUALS[OP_RECHARGE]['icon'], 'color': OP_VISUALS[OP_RECHARGE]['color']},
+                {'label': 'Remboursements (+)', 'code': OP_REFUND, 'icon': OP_VISUALS[OP_REFUND]['icon'], 'color': OP_VISUALS[OP_REFUND]['color']},
                 {'label': 'Consommations (-)', 'code': OP_DEDUCT, 'icon': OP_VISUALS[OP_DEDUCT]['icon'], 'color': OP_VISUALS[OP_DEDUCT]['color']},
                 {'label': 'Retraits (-)', 'code': OP_REMOVE, 'icon': OP_VISUALS[OP_REMOVE]['icon'], 'color': OP_VISUALS[OP_REMOVE]['color']},
                 {'label': 'Ajustements (=)', 'code': OP_ADJUST, 'icon': OP_VISUALS[OP_ADJUST]['icon'], 'color': OP_VISUALS[OP_ADJUST]['color']},
@@ -6648,19 +6670,29 @@ class ParcProMobileApp(MDApp):
             self.btn_scan_pause._ico.text_color = p_col
             self.btn_scan_pause._lbl.text_color = p_col
 
+    def _load_saved_scanner_zoom(self) -> float:
+        try:
+            if self.store and self.store.exists('scanner_config'):
+                scan_cfg = self.store.get('scanner_config')
+                if 'zoom' in scan_cfg:
+                    saved_zoom = float(scan_cfg.get('zoom', 1.5))
+                else:
+                    saved_zoom = 1.5
+                    self.store.put('scanner_config', zoom=1.5)
+            else:
+                saved_zoom = 1.5
+                if self.store:
+                    self.store.put('scanner_config', zoom=1.5)
+            if not math.isfinite(saved_zoom) or saved_zoom < 1.0:
+                return 1.5
+            return saved_zoom
+        except Exception:
+            return 1.5
+
     def open_scanner_screen(self, auto_start: bool = True):
         if not self.is_seller_mode:
             return
-        try:
-            if self.store and self.store.exists('scanner_config'):
-                saved_zoom = float(self.store.get('scanner_config').get('zoom', 1.5))
-            else:
-                saved_zoom = 1.5
-            if not math.isfinite(saved_zoom) or saved_zoom < 1.0:
-                saved_zoom = 1.5
-            self._current_zoom = saved_zoom
-        except Exception:
-            self._current_zoom = 1.5
+        self._current_zoom = self._load_saved_scanner_zoom()
         self._refresh_deduct_banner()
         self._sync_scanner_sound_ui()
         self._sync_scanner_control_buttons()
@@ -6691,23 +6723,7 @@ class ParcProMobileApp(MDApp):
         self._scanner_session_id = getattr(self, '_scanner_session_id', 0) + 1
         self._scanner_active = True
 
-        try:
-            if self.store and self.store.exists('scanner_config'):
-                scan_cfg = self.store.get('scanner_config')
-                if 'zoom' in scan_cfg:
-                    saved_zoom = float(scan_cfg.get('zoom', 1.5))
-                else:
-                    saved_zoom = 1.5
-                    self.store.put('scanner_config', zoom=1.5)
-            else:
-                saved_zoom = 1.5
-                if self.store:
-                    self.store.put('scanner_config', zoom=1.5)
-            if not math.isfinite(saved_zoom) or saved_zoom < 1.0:
-                saved_zoom = 1.5
-            self._current_zoom = saved_zoom
-        except Exception:
-            self._current_zoom = 1.5
+        self._current_zoom = self._load_saved_scanner_zoom()
         self._zoom_initialized = False
         self._zoom_ratios = []
         self._torch_active = False
@@ -6795,12 +6811,8 @@ class ParcProMobileApp(MDApp):
     def _get_qr_zbar_symbols(self):
         if hasattr(self, '_cached_qr_symbols'):
             return self._cached_qr_symbols
-        try:
-            from pyzbar.pyzbar import ZBarSymbol as _ZSym
-            qr_sym = getattr(_ZSym, 'QRCODE', None)
-            self._cached_qr_symbols = [qr_sym] if qr_sym is not None else None
-        except Exception:
-            self._cached_qr_symbols = None
+        qr_sym = getattr(ZBarSymbol, 'QRCODE', None) if ZBarSymbol is not None else None
+        self._cached_qr_symbols = [qr_sym] if qr_sym is not None else None
         return self._cached_qr_symbols
 
     def _get_android_camera(self):
