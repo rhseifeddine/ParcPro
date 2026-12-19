@@ -1,3 +1,5 @@
+.github/workflows/build.yml
+
 name: Build Android APK
 
 on:
@@ -21,7 +23,7 @@ jobs:
 
           title = ""
           pkg_name = ""
-          version = "1.0.0"
+          version = ""
 
           if os.path.exists("buildozer.spec"):
               in_app = False
@@ -43,7 +45,10 @@ jobs:
 
           raw_name = title or pkg_name or os.path.basename(os.environ.get("GITHUB_REPOSITORY", "app"))
           slug = re.sub(r"[^A-Za-z0-9_-]+", "-", raw_name).strip("-").lower() or "app"
-          version = re.sub(r"[^A-Za-z0-9._-]+", "", version) or "1.0.0"
+          version = re.sub(r"[^A-Za-z0-9._-]+", "", version)
+
+          if not version:
+              raise SystemExit("Erreur : version introuvable dans buildozer.spec")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"slug={slug}\n")
