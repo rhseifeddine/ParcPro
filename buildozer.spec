@@ -11,19 +11,18 @@ presplash.filename = %(source.dir)s/apk_presplash.png
 android.presplash_color = #FFFFFF
 orientation = portrait
 fullscreen = 0
-android.permissions = INTERNET, ACCESS_NETWORK_STATE, CAMERA, WRITE_EXTERNAL_STORAGE, READ_EXTERNAL_STORAGE, WAKE_LOCK
+android.permissions = INTERNET, ACCESS_NETWORK_STATE, CAMERA, WRITE_EXTERNAL_STORAGE, READ_EXTERNAL_STORAGE, READ_MEDIA_IMAGES, WAKE_LOCK
 android.api = 34
 android.minapi = 21
 android.enable_androidx = True
-android.gradle_dependencies = androidx.core:core:1.10.1
+android.gradle_dependencies = androidx.core:core:1.12.0
 android.accept_sdk_license = True
 android.skip_update = False
 android.logcat_filters = *:S python:D
 android.archs = arm64-v8a
-android.add_compilation = True
 android.allow_backup = True
 android.release_artifact = apk
-android.manifest.application_attributes = android:usesCleartextTraffic="true"
+android.manifest.application_attributes = android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true"
 
 [buildozer]
 log_level = 2
