@@ -1,4 +1,4 @@
-name: Build Android APK (Release)
+name: Build Android APK
 
 on:
   push:
@@ -11,7 +11,44 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      - name: Read buildozer metadata
+        id: meta
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          title = ""
+          pkg_name = ""
+          version = "1.0.0"
+
+          if os.path.exists("buildozer.spec"):
+              in_app = False
+              with open("buildozer.spec", "r", encoding="utf-8", errors="ignore") as f:
+                  for raw in f:
+                      line = raw.strip()
+                      if line.startswith("[") and line.endswith("]"):
+                          in_app = (line.lower() == "[app]")
+                          continue
+                      if not in_app or line.startswith("#") or "=" not in line:
+                          continue
+                      k, v = [x.strip() for x in line.split("=", 1)]
+                      if k == "title" and v:
+                          title = v
+                      elif k == "package.name" and v:
+                          pkg_name = v
+                      elif k == "version" and v:
+                          version = v
+
+          raw_name = title or pkg_name or os.path.basename(os.environ.get("GITHUB_REPOSITORY", "app"))
+          slug = re.sub(r"[^A-Za-z0-9_-]+", "-", raw_name).strip("-").lower() or "app"
+          version = re.sub(r"[^A-Za-z0-9._-]+", "", version) or "1.0.0"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"slug={slug}\n")
+              out.write(f"app_version={version}\n")
+          EOF
 
       - name: Free Disk Space
         uses: jlumbroso/free-disk-space@main
@@ -25,12 +62,12 @@ jobs:
           swap-storage: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.13'
 
       - name: Cache Pip
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('buildozer.spec') }}
@@ -38,13 +75,13 @@ jobs:
             ${{ runner.os }}-pip-
 
       - name: Cache Buildozer Global Directory
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.buildozer
           key: ${{ runner.os }}-buildozer-global-${{ hashFiles('buildozer.spec') }}
 
       - name: Cache Buildozer Local Directory
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .buildozer
           key: ${{ runner.os }}-buildozer-local-${{ hashFiles('buildozer.spec') }}
@@ -99,54 +136,96 @@ jobs:
           EOF
           chmod +x "$SDK_DIR/tools/bin/sdkmanager"
 
-      - name: Inject Telegram Secrets
+      - name: Inject Telegram Secrets (Optional)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
         run: |
           python3 - << 'EOF'
-          import os, glob, sys
+          import os, glob
 
           token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
           admin_id = os.environ.get("TELEGRAM_ADMIN_ID", "").strip()
 
-          if not token or not admin_id:
-              print("❌ ERROR: TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_ID secret is missing in GitHub Repository Secrets!")
-              sys.exit(1)
-
-          replaced_files = 0
-          for py_file in glob.glob("*.py"):
-              with open(py_file, "r", encoding="utf-8") as f:
+          targets = []
+          for py_file in glob.glob("**/*.py", recursive=True):
+              if py_file.startswith(".buildozer" + os.sep):
+                  continue
+              with open(py_file, "r", encoding="utf-8", errors="ignore") as f:
                   content = f.read()
               if "GITHUB_SECRET_TELEGRAM_BOT_TOKEN" in content or "GITHUB_SECRET_TELEGRAM_ADMIN_ID" in content:
-                  new_content = content.replace("GITHUB_SECRET_TELEGRAM_BOT_TOKEN", token).replace("GITHUB_SECRET_TELEGRAM_ADMIN_ID", admin_id)
-                  with open(py_file, "w", encoding="utf-8") as f:
-                      f.write(new_content)
-                  replaced_files += 1
-                  print(f"✅ Secrets injected into {py_file}")
+                  targets.append((py_file, content))
 
-          if replaced_files == 0:
-              print("❌ ERROR: Placeholder strings not found in any *.py file!")
-              sys.exit(1)
+          if not targets:
+              exit(0)
+
+          if not token or not admin_id:
+              print("Erreur : TELEGRAM_BOT_TOKEN ou TELEGRAM_ADMIN_ID manquant dans Secrets.")
+              exit(1)
+
+          for py_file, content in targets:
+              new_content = (
+                  content
+                  .replace("GITHUB_SECRET_TELEGRAM_BOT_TOKEN", token)
+                  .replace("GITHUB_SECRET_TELEGRAM_ADMIN_ID", admin_id)
+              )
+              with open(py_file, "w", encoding="utf-8") as f:
+                  f.write(new_content)
           EOF
 
-      - name: Decode Keystore
+      - name: Prepare Keystore
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > ${{ github.workspace }}/magpro.keystore
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            KS_PATH="${RUNNER_TEMP}/release.keystore"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"
 
-      - name: Build and Sign Release APK
+            ALIAS="$KEYSTORE_ALIAS"
+            if [ -z "$ALIAS" ]; then
+              ALIAS=$(LC_ALL=C keytool -list -keystore "$KS_PATH" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | awk -F',' '/PrivateKeyEntry|keyEntry/ {print $1; exit}' | xargs)
+            fi
+
+            if [ -z "$ALIAS" ]; then
+              echo "Erreur : alias du keystore introuvable."
+              exit 1
+            fi
+
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "ks_alias=$ALIAS" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
         env:
           GRADLE_OPTS: "-Xmx4096m -Dorg.gradle.daemon=false"
-          P4A_RELEASE_KEYSTORE: ${{ github.workspace }}/magpro.keystore
+          HAS_KEYSTORE: ${{ steps.sign.outputs.has_keystore }}
+          P4A_RELEASE_KEYSTORE: ${{ steps.sign.outputs.ks_path }}
           P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
-          P4A_RELEASE_KEYALIAS: magpro
-          P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
+          P4A_RELEASE_KEYALIAS: ${{ steps.sign.outputs.ks_alias }}
+          P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEY_PASSWORD || secrets.KEYSTORE_PASSWORD }}
         run: |
-          yes | buildozer android release
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            yes | buildozer android release
+          else
+            yes | buildozer android debug
+          fi
+
+      - name: Cleanup Keystore
+        if: always()
+        env:
+          KS_PATH: ${{ steps.sign.outputs.ks_path }}
+        run: |
+          [ -n "$KS_PATH" ] && rm -f "$KS_PATH"
 
       - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: MagPro-Release-Build
-          path: bin/*
+          name: ${{ steps.meta.outputs.slug }}-v${{ steps.meta.outputs.app_version }}-apk
+          path: bin/*.apk
           if-no-files-found: error
